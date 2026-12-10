@@ -93,9 +93,31 @@ export type WorkspaceAction =
       patch: Partial<
         Pick<
           Thought,
-          'text' | 'style' | 'inkColor' | 'rotation' | 'width' | 'url' | 'embedding'
+          | 'text'
+          | 'style'
+          | 'inkColor'
+          | 'rotation'
+          | 'width'
+          | 'scale'
+          | 'url'
+          | 'embedding'
+          | 'imageDataUrl'
+          | 'fileMeta'
         >
       >;
+    }
+  | {
+      type: 'SCALE_THOUGHT';
+      id: string;
+      scale: number;
+      recordHistory?: boolean;
+    }
+  | {
+      type: 'APPLY_AI_CANVAS_PLAN';
+      thoughts: Thought[];
+      connections: Connection[];
+      group?: LooseGroup;
+      summary: string;
     }
   | {
       type: 'MOVE_THOUGHTS';
@@ -237,6 +259,53 @@ export function workspaceReducer(
             })
           : ws.activity,
       }));
+    }
+
+    case 'SCALE_THOUGHT': {
+      const clamped = Number(Math.min(2.8, Math.max(0.55, action.scale)).toFixed(3));
+      const applyScale = (ws: Workspace): Workspace => ({
+        ...ws,
+        thoughts: ws.thoughts.map((t) =>
+          t.id === action.id ? { ...t, scale: clamped } : t
+        ),
+      });
+      if (action.recordHistory === false) {
+        return {
+          ...state,
+          present: applyScale(state.present),
+        };
+      }
+      return pushUndoable(state, applyScale);
+    }
+
+    case 'APPLY_AI_CANVAS_PLAN': {
+      if (action.thoughts.length === 0 && action.connections.length === 0) {
+        return state;
+      }
+      return pushUndoable(state, (ws) => {
+        const existingPairs = new Set(
+          ws.connections.map((c) => [c.sourceId, c.targetId].sort().join('::'))
+        );
+        const freshConnections = action.connections.filter((c) => {
+          if (c.sourceId === c.targetId) return false;
+          const key = [c.sourceId, c.targetId].sort().join('::');
+          if (existingPairs.has(key)) return false;
+          existingPairs.add(key);
+          return true;
+        });
+
+        return {
+          ...ws,
+          thoughts: [...ws.thoughts, ...action.thoughts],
+          connections: [...ws.connections, ...freshConnections],
+          groups: action.group ? [...ws.groups, action.group] : ws.groups,
+          activity: appendActivity(ws.activity, {
+            kind: 'ai_accepted',
+            summary: `AI created "${action.summary.slice(0, 48)}" (${action.thoughts.length} thoughts)`,
+            targetId: action.thoughts[0]?.id,
+          }),
+        };
+      });
     }
 
     case 'MOVE_THOUGHTS': {

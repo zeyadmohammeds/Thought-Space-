@@ -5,7 +5,6 @@ import {
   ArrowUpRight,
   Check,
   Copy,
-  LogIn,
   LogOut,
   Pencil,
   Plus,
@@ -72,10 +71,10 @@ export function EntryDesk({
   return (
     <div className="min-h-screen bg-[#F8F5EE] text-[#1F232B] paper-grain">
       {/* Clean 3-zone editorial top bar */}
-      <header className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-6 border-b border-[#E3DCCD]">
+      <header className="mx-auto flex max-w-6xl items-center justify-between gap-3 sm:gap-8 px-4 py-4 sm:px-6 sm:py-6 border-b border-[#E3DCCD]">
         <a
           href="#desk"
-          className="font-editorial text-xl font-medium tracking-[-0.02em] text-[#1F232B] whitespace-nowrap shrink-0"
+          className="font-editorial text-lg sm:text-xl font-medium tracking-[-0.02em] text-[#1F232B] whitespace-nowrap shrink-0"
         >
           Thoughtspace
         </a>
@@ -145,10 +144,34 @@ export function EntryDesk({
                 onClick={onSignIn}
                 disabled={authBusy}
                 data-testid="google-signin-desk"
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#D8D0C0] bg-[#FBF9F4] px-3.5 text-sm font-medium text-[#1F232B] hover:border-[#274878] hover:text-[#274878] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#D8D0C0] bg-white px-2.5 sm:px-3.5 text-xs sm:text-sm font-medium text-[#1F232B] shadow-[0_1px_2px_rgba(31,35,43,0.06)] hover:border-[#274878]/50 hover:bg-[#FBF9F4] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <LogIn className="h-4 w-4" />
-                <span>{authBusy ? 'Signing in…' : 'Sign in with Google'}</span>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 48 48"
+                  className="h-4 w-4 shrink-0"
+                >
+                  <path
+                    fill="#EA4335"
+                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                  />
+                </svg>
+                <span className="sm:hidden">{authBusy ? '…' : 'Sign in'}</span>
+                <span className="hidden sm:inline">
+                  {authBusy ? 'Signing in…' : 'Sign in with Google'}
+                </span>
               </button>
             )
           )}
@@ -157,16 +180,17 @@ export function EntryDesk({
             <button
               type="button"
               onClick={() => onOpenWorkspace(latest.id)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#1F232B] px-4 text-sm font-medium text-[#F8F5EE] hover:bg-[#2F3541] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#1F232B] px-3 sm:px-4 text-xs sm:text-sm font-medium text-[#F8F5EE] hover:bg-[#2F3541] transition-colors whitespace-nowrap shrink-0"
             >
-              <span>Continue Writing</span>
+              <span className="sm:hidden">Open</span>
+              <span className="hidden sm:inline">Continue Writing</span>
               <ArrowUpRight className="h-4 w-4" />
             </button>
           ) : (
             <button
               type="button"
               onClick={() => onCreateWorkspace()}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#1F232B] px-4 text-sm font-medium text-[#F8F5EE] hover:bg-[#2F3541] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#1F232B] px-3 sm:px-4 text-xs sm:text-sm font-medium text-[#F8F5EE] hover:bg-[#2F3541] transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" />
               <span>New Sheet</span>
@@ -189,11 +213,11 @@ export function EntryDesk({
               Write anywhere in English or Arabic, sketch in fountain ink, loop related ideas together, and ask Gemini to surface hidden connections or challenge your assumptions—without forcing your thoughts into rigid boxes.
             </p>
 
-            <div className="mt-8 flex flex-wrap items-center gap-3">
+            <div className="mt-8 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
               <button
                 type="button"
                 onClick={() => onCreateWorkspace()}
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-[#274878] px-5 text-sm font-medium text-[#F8F5EE] hover:bg-[#1E3961] transition-colors whitespace-nowrap"
+                className="inline-flex h-12 sm:h-11 items-center justify-center gap-2 rounded-lg bg-[#274878] px-5 text-sm font-medium text-[#F8F5EE] hover:bg-[#1E3961] transition-colors whitespace-nowrap"
               >
                 <Plus className="h-4 w-4" />
                 <span>Open a Blank Sheet</span>
@@ -203,9 +227,9 @@ export function EntryDesk({
                 <button
                   type="button"
                   onClick={() => onOpenWorkspace(latest.id)}
-                  className="inline-flex h-11 items-center gap-2 rounded-lg border border-[#D8D0C0] bg-[#FBF9F4] px-5 text-sm font-medium text-[#1F232B] hover:bg-[#EFEAE0] transition-colors whitespace-nowrap"
+                  className="inline-flex h-12 sm:h-11 items-center justify-center gap-2 rounded-lg border border-[#D8D0C0] bg-[#FBF9F4] px-5 text-sm font-medium text-[#1F232B] hover:bg-[#EFEAE0] transition-colors"
                 >
-                  <span>Resume “{latest.title}”</span>
+                  <span className="truncate">Resume “{latest.title}”</span>
                 </button>
               )}
             </div>

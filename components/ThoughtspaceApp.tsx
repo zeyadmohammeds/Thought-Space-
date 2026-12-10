@@ -8,10 +8,12 @@ import {
   Keyboard,
   LogIn,
   LogOut,
+  Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { computeRadialPlacement } from '@/lib/canvas-math';
+import { computeRadialPlacement, screenToWorld } from '@/lib/canvas-math';
+import { buildCanvasPlanLayout, type AiCanvasPlan } from '@/lib/mindmap-layout';
 import { createSeedWorkspaces } from '@/lib/seed-workspaces';
 import {
   createBlankWorkspace,
@@ -23,9 +25,11 @@ import {
 } from '@/lib/workspace-store';
 import { mergeCloudAndLocalWorkspaces } from '@/lib/workspace-sync';
 import type {
+  ChatAppliedCanvasSummary,
   Connection,
   ExpandMode,
   PaperTexture,
+  Rect,
   RelationshipType,
   Thought,
   ThoughtStyle,
@@ -52,6 +56,7 @@ const PAPER_TEXTURE_ORDER: PaperTexture[] = ['blank', 'dots', 'ruled', 'grid'];
 
 interface CanvasHandle {
   fitAll: () => void;
+  focusBounds: (bounds: Rect, rightInsetPx?: number) => void;
   jumpToThought: (thoughtId: string) => void;
   startQuickCapture: () => void;
 }
@@ -80,6 +85,7 @@ export function ThoughtspaceApp() {
   const [askError, setAskError] = useState<string | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [liveSearch, setLiveSearch] = useState<LiveSemanticSearchState>({
     query: '',
@@ -722,10 +728,68 @@ export function ThoughtspaceApp() {
           }),
         });
 
-        const data = (await res.json()) as { answer?: string; error?: string };
+        const data = (await res.json()) as {
+          answer?: string;
+          canvasAction?: AiCanvasPlan;
+          error?: string;
+        };
         if (!res.ok || !data.answer) {
           setAskError(data.error || 'Unable to answer right now.');
           return;
+        }
+
+        let appliedCanvas: ChatAppliedCanvasSummary | undefined;
+        const plan = data.canvasAction;
+
+        if (plan && plan.kind && plan.kind !== 'none') {
+          const preferredCenter = screenToWorld(
+            window.innerWidth / 2,
+            window.innerHeight / 2,
+            ws.camera
+          );
+          const built = buildCanvasPlanLayout(
+            plan,
+            preferredCenter,
+            ws.thoughts.filter((t) => !t.isAiSuggested)
+          );
+
+          if (built.thoughts.length > 0 || built.connections.length > 0) {
+            const summaryTitle =
+              plan.title?.trim() ||
+              plan.centerNode?.text?.trim() ||
+              'Canvas update';
+
+            dispatch({
+              type: 'APPLY_AI_CANVAS_PLAN',
+              thoughts: built.thoughts,
+              connections: built.connections,
+              group: built.group,
+              summary: `AI created “${summaryTitle}” (${built.thoughts.length} thoughts, ${built.connections.length} links)`,
+            });
+
+            appliedCanvas = {
+              title: summaryTitle,
+              thoughtCount: built.thoughts.length,
+              connectionCount: built.connections.length,
+              focusThoughtId: built.centerThoughtId,
+            };
+
+            const targetBounds = built.bounds;
+            const anchorId = built.centerThoughtId;
+            const drawerInset = window.innerWidth >= 640 ? 404 : 0;
+            window.setTimeout(() => {
+              if (targetBounds) {
+                canvasHandleRef.current?.focusBounds(targetBounds, drawerInset);
+              } else if (anchorId) {
+                canvasHandleRef.current?.jumpToThought(anchorId);
+              }
+            }, 60);
+
+            setAiNotice({
+              tone: 'info',
+              text: `Applied “${summaryTitle}” directly onto your sheet (${built.thoughts.length} thoughts, ${built.connections.length} connections).`,
+            });
+          }
         }
 
         dispatch({
@@ -735,6 +799,7 @@ export function ThoughtspaceApp() {
             role: 'assistant',
             text: data.answer,
             timestamp: Date.now(),
+            appliedCanvas,
           },
         });
       } catch {
@@ -796,137 +861,190 @@ export function ThoughtspaceApp() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#F8F5EE]">
-      {/* Minimal floating top navigation bar (compact single-row, never crowds canvas) */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-3 px-3 py-3 sm:px-5">
-        {/* Top-left: Return to Desk + Sheet title */}
-        <div className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/92 px-2 py-1 shadow-[0_2px_12px_rgba(31,35,43,0.05)] backdrop-blur-sm">
-          <button
-            type="button"
-            onClick={() => {
-              setWorkspaces(allWorkspaces);
-              setActiveWorkspaceId(null);
-            }}
-            aria-label="Back to desk and all sheets"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors shrink-0"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setLedgerTab('settings');
-              setLedgerOpen(true);
-            }}
-            className="min-w-0 px-1.5 text-left"
-          >
-            <span className="block max-w-[160px] sm:max-w-[260px] truncate font-editorial text-[15px] font-medium text-[#1F232B]">
-              {activeWs.title}
-            </span>
-          </button>
-
-          <span className="hidden md:inline pl-1 pr-2 text-[11px] text-[#868074] whitespace-nowrap">
-            {account
-              ? cloudSyncing
-                ? '· Syncing…'
-                : '· Saved to Google'
-              : '· Saved locally'}
-          </span>
-        </div>
-
-        {/* Center: Live real-time Semantic Search & Filter bar */}
-        <SemanticSearchBar
-          thoughts={activeWs.thoughts}
-          inputRef={searchInputRef}
-          state={liveSearch}
-          onChangeState={setLiveSearch}
-          onOpenCrossCanvas={() => setSearchOpen(true)}
-          onJumpToFirstMatch={(tid) => canvasHandleRef.current?.jumpToThought(tid)}
-        />
-
-        {/* Top-right: Quiet utility actions + Google Account */}
-        <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/92 p-1 shadow-[0_2px_12px_rgba(31,35,43,0.05)] backdrop-blur-sm shrink-0">
-          {account ? (
-            <div className="flex items-center gap-1.5 pl-1 pr-0.5">
-              {account.photoURL ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img
-                  src={account.photoURL}
-                  alt={account.displayName || account.email || 'Google account'}
-                  referrerPolicy="no-referrer"
-                  className="h-6 w-6 rounded-full object-cover"
-                />
-              ) : (
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#274878] text-[10px] font-medium text-[#F8F5EE]">
-                  {(account.displayName || account.email || 'U').charAt(0).toUpperCase()}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleGoogleSignOut()}
-                disabled={authBusy}
-                aria-label="Sign out of Google account"
-                title={`Signed in as ${account.email || account.displayName || 'Google user'} · Click to sign out`}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
+      {/* Compact floating top navigation bar (52px on mobile so sticky chrome stays <= 15%) */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex h-[52px] sm:h-auto items-center justify-between gap-2 sm:gap-3 px-2.5 py-1.5 sm:px-5 sm:py-3">
+        {mobileSearchOpen ? (
+          <div className="pointer-events-auto flex w-full items-center gap-1.5 sm:hidden">
+            <div className="min-w-0 flex-1">
+              <SemanticSearchBar
+                thoughts={activeWs.thoughts}
+                inputRef={searchInputRef}
+                state={liveSearch}
+                onChangeState={setLiveSearch}
+                onOpenCrossCanvas={() => {
+                  setMobileSearchOpen(false);
+                  setSearchOpen(true);
+                }}
+                onJumpToFirstMatch={(tid) => {
+                  canvasHandleRef.current?.jumpToThought(tid);
+                  setMobileSearchOpen(false);
+                }}
+              />
             </div>
-          ) : (
             <button
               type="button"
-              onClick={() => void handleGoogleSignIn()}
-              disabled={authBusy}
-              data-testid="google-signin-canvas"
-              aria-label="Sign in with Google to save your sheets"
-              title="Sign in with Google to save your sheets"
-              className="flex h-8 items-center gap-1.5 rounded-lg bg-[#274878]/10 px-2.5 text-xs font-medium text-[#274878] hover:bg-[#274878]/16 transition-colors whitespace-nowrap"
+              onClick={() => setMobileSearchOpen(false)}
+              aria-label="Close mobile search"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/95 text-[#5B574F]"
             >
-              <LogIn className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">
-                {authBusy ? 'Signing in…' : 'Sign in'}
-              </span>
+              <X className="h-4 w-4" />
             </button>
-          )}
+          </div>
+        ) : (
+          <>
+            {/* Top-left: Return to Desk + Sheet title */}
+            <div className="pointer-events-auto flex min-w-0 items-center gap-1 sm:gap-1.5 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/92 px-1.5 sm:px-2 py-0.5 sm:py-1 shadow-[0_2px_12px_rgba(31,35,43,0.05)] backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaces(allWorkspaces);
+                  setActiveWorkspaceId(null);
+                }}
+                aria-label="Back to desk and all sheets"
+                className="flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors shrink-0"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
 
-          <span className="h-4 w-px bg-[#E3DCCD]" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerTab('settings');
+                  setLedgerOpen(true);
+                }}
+                className="min-w-0 px-1 sm:px-1.5 text-left"
+              >
+                <span className="block max-w-[155px] sm:max-w-[260px] truncate font-editorial text-[14.5px] sm:text-[15px] font-medium text-[#1F232B]">
+                  {activeWs.title}
+                </span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            aria-label="Keyboard shortcuts (?)"
-            title="Keyboard shortcuts (?)"
-            className="hidden sm:flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-          </button>
+              <span className="hidden md:inline pl-1 pr-2 text-[11px] text-[#868074] whitespace-nowrap">
+                {account
+                  ? cloudSyncing
+                    ? '· Syncing…'
+                    : '· Saved to Google'
+                  : '· Saved locally'}
+              </span>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setLedgerTab('timeline');
-              setLedgerOpen(true);
-            }}
-            aria-label="Open activity timeline (R)"
-            title="Activity timeline (R)"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
-          >
-            <Clock className="h-3.5 w-3.5" />
-          </button>
+            {/* Center: Live real-time Semantic Search & Filter bar (desktop & tablet) */}
+            <div className="hidden sm:block">
+              <SemanticSearchBar
+                thoughts={activeWs.thoughts}
+                inputRef={searchInputRef}
+                state={liveSearch}
+                onChangeState={setLiveSearch}
+                onOpenCrossCanvas={() => setSearchOpen(true)}
+                onJumpToFirstMatch={(tid) => canvasHandleRef.current?.jumpToThought(tid)}
+              />
+            </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setLedgerTab('settings');
-              setLedgerOpen(true);
-            }}
-            aria-label="Paper texture and sheet settings (P)"
-            title="Paper & settings (P cycles texture)"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </button>
-        </div>
+            {/* Top-right: Quiet utility actions + Google Account */}
+            <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/92 p-0.5 sm:p-1 shadow-[0_2px_12px_rgba(31,35,43,0.05)] backdrop-blur-sm shrink-0">
+              {/* Mobile collapsible search trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSearchOpen(true);
+                  window.setTimeout(() => searchInputRef.current?.focus(), 60);
+                }}
+                aria-label="Search thoughts on sheet"
+                className={[
+                  'flex sm:hidden h-9 w-9 items-center justify-center rounded-lg transition-colors',
+                  liveSearch.query.trim()
+                    ? 'bg-[#274878] text-[#F8F5EE]'
+                    : 'text-[#5B574F] hover:bg-[#EFEAE0]',
+                ].join(' ')}
+              >
+                <Search className="h-4 w-4" />
+              </button>
+
+              <div className="hidden sm:flex items-center gap-1">
+                {account ? (
+                  <div className="flex items-center gap-1.5 pl-1 pr-0.5">
+                    {account.photoURL ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={account.photoURL}
+                        alt={account.displayName || account.email || 'Google account'}
+                        referrerPolicy="no-referrer"
+                        className="h-6 w-6 rounded-full object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#274878] text-[10px] font-medium text-[#F8F5EE]">
+                        {(account.displayName || account.email || 'U').charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleSignOut()}
+                      disabled={authBusy}
+                      aria-label="Sign out of Google account"
+                      title={`Signed in as ${account.email || account.displayName || 'Google user'} · Click to sign out`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleGoogleSignIn()}
+                    disabled={authBusy}
+                    data-testid="google-signin-canvas"
+                    aria-label="Sign in with Google to save your sheets"
+                    title="Sign in with Google to save your sheets"
+                    className="flex h-8 items-center gap-1.5 rounded-lg bg-[#274878]/10 px-2.5 text-xs font-medium text-[#274878] hover:bg-[#274878]/16 transition-colors whitespace-nowrap"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span className="hidden lg:inline">
+                      {authBusy ? 'Signing in…' : 'Sign in'}
+                    </span>
+                  </button>
+                )}
+
+                <span className="h-4 w-px bg-[#E3DCCD]" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(true)}
+                  aria-label="Keyboard shortcuts (?)"
+                  title="Keyboard shortcuts (?)"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLedgerTab('timeline');
+                    setLedgerOpen(true);
+                  }}
+                  aria-label="Open activity timeline (R)"
+                  title="Activity timeline (R)"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerTab('settings');
+                  setLedgerOpen(true);
+                }}
+                aria-label="Paper texture and sheet settings (P)"
+                title="Paper & settings (P cycles texture)"
+                className="flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+              >
+                <SlidersHorizontal className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </header>
 
       {/* Subtle transient notice banner for AI operations or errors */}
@@ -980,8 +1098,16 @@ export function ThoughtspaceApp() {
           setLedgerOpen(true);
         }}
         onFocusSearch={() => {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
+          if (window.innerWidth < 640) {
+            setMobileSearchOpen(true);
+            window.setTimeout(() => {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            }, 60);
+          } else {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          }
         }}
         onOpenShortcuts={() => setShortcutsOpen((prev) => !prev)}
         onCyclePaperTexture={() => {
@@ -995,13 +1121,17 @@ export function ThoughtspaceApp() {
           setAskOpen(false);
           setLedgerOpen(true);
         }}
+        account={account}
+        authBusy={authBusy}
+        onSignIn={() => void handleGoogleSignIn()}
+        onSignOut={() => void handleGoogleSignOut()}
         onExportNotice={(notice) => setAiNotice(notice)}
         onRegisterCanvasHandle={(handle) => {
           canvasHandleRef.current = handle;
         }}
       />
 
-      {/* Contextual Ask Your Canvas Drawer */}
+      {/* Contextual Ask Your Canvas Drawer / Mobile Bottom Sheet */}
       <AskCanvasDrawer
         open={askOpen}
         onClose={() => setAskOpen(false)}
@@ -1015,6 +1145,8 @@ export function ThoughtspaceApp() {
         errorText={askError}
         onAsk={handleAskCanvas}
         onClearHistory={() => dispatch({ type: 'CLEAR_CHAT' })}
+        onUndoCanvas={() => dispatch({ type: 'UNDO' })}
+        onJumpToThought={(tid) => canvasHandleRef.current?.jumpToThought(tid)}
         onPlaceInsightOnCanvas={(text) => {
           const cam = activeWs.camera;
           const worldX = Math.round((window.innerWidth * 0.35 - cam.x) / cam.zoom);

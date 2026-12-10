@@ -2,6 +2,40 @@ import type { Camera, InkStroke, Point, Rect, Thought } from './types';
 
 export const MIN_ZOOM = 0.25;
 export const MAX_ZOOM = 2.6;
+export const MIN_THOUGHT_SCALE = 0.55;
+export const MAX_THOUGHT_SCALE = 2.8;
+
+export function clampThoughtScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 1;
+  return Number(Math.min(MAX_THOUGHT_SCALE, Math.max(MIN_THOUGHT_SCALE, scale)).toFixed(3));
+}
+
+export function computeCornerResizeScale(
+  baseWidth: number,
+  baseHeight: number,
+  dxWorld: number,
+  dyWorld: number,
+  initialScale = 1
+): number {
+  const safeW = Math.max(48, baseWidth);
+  const safeH = Math.max(36, baseHeight);
+  const ratioX = (safeW * initialScale + dxWorld) / safeW;
+  const ratioY = (safeH * initialScale + dyWorld) / safeH;
+  const dominant =
+    Math.abs(dxWorld / safeW) >= Math.abs(dyWorld / safeH)
+      ? ratioX * 0.72 + ratioY * 0.28
+      : ratioY * 0.72 + ratioX * 0.28;
+  return clampThoughtScale(dominant);
+}
+
+export function computePinchThoughtScale(
+  initialScale: number,
+  initialDist: number,
+  currentDist: number
+): number {
+  const safeInit = Math.max(12, initialDist);
+  return clampThoughtScale(initialScale * (currentDist / safeInit));
+}
 
 /** Deterministic pseudo-random generator from a string seed (0..1) */
 export function seededNoise(seed: string, salt = 0): number {
@@ -90,10 +124,18 @@ export function zoomCameraAtPoint(
 }
 
 export function estimateThoughtRect(thought: Thought): Rect {
+  const scale = clampThoughtScale(thought.scale ?? 1);
+
   if (thought.style === 'image') {
-    const w = thought.width ?? 260;
-    const h = 210 + (thought.text.trim() ? 32 : 0);
-    return { x: thought.x, y: thought.y, width: w, height: h };
+    const w = (thought.width ?? 260) * scale;
+    const h = (210 + (thought.text.trim() ? 32 : 0)) * scale;
+    return { x: thought.x, y: thought.y, width: Math.round(w), height: Math.round(h) };
+  }
+
+  if (thought.style === 'document' || thought.style === 'pdf') {
+    const w = (thought.width ?? 272) * scale;
+    const h = 158 * scale;
+    return { x: thought.x, y: thought.y, width: Math.round(w), height: Math.round(h) };
   }
 
   const lines = thought.text.split('\n');
@@ -129,8 +171,8 @@ export function estimateThoughtRect(thought: Thought): Rect {
   return {
     x: thought.x,
     y: thought.y,
-    width,
-    height: Math.max(44, wrappedLines * lineHeight + verticalPad),
+    width: Math.round(width * scale),
+    height: Math.round(Math.max(44, wrappedLines * lineHeight + verticalPad) * scale),
   };
 }
 

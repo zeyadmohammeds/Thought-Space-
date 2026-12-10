@@ -232,7 +232,7 @@ export function SemanticSearchBar({
           }
         }}
         placeholder="Semantic search… (S)"
-        className="h-7 w-[140px] sm:w-[215px] md:w-[260px] bg-transparent text-xs sm:text-[13px] text-[#1F232B] outline-none placeholder:text-[#868074]"
+        className="h-9 sm:h-7 min-w-0 flex-1 sm:flex-none sm:w-[215px] md:w-[260px] bg-transparent text-sm sm:text-[13px] text-[#1F232B] outline-none placeholder:text-[#868074]"
       />
 
       {hasQuery && (

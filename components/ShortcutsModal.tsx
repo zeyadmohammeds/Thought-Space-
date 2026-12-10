@@ -22,6 +22,7 @@ const SHORTCUT_GROUPS: Array<{
       { key: 'C', label: 'Connect thoughts' },
       { key: 'M', label: 'Speak (voice thought)' },
       { key: 'J', label: 'AI Reference Image' },
+      { key: 'B', label: 'Google Picker (Drive images, PDFs, Docs)' },
       { key: 'N', label: 'New thought at center' },
     ],
   },

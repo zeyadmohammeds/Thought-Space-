@@ -3,6 +3,13 @@
 
 @layer base {
   :root {
+    --font-display: 'Fraunces', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-arabic: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-hand: 'Caveat', cursive;
+    --font-arabic-hand: 'Aref Ruqaa', serif;
+    --font-arabic-serif: 'Amiri', Georgia, serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --paper-bg: #F8F5EE;
     --paper-surface: #F2EDE2;
     --paper-elevated: #FBF9F4;

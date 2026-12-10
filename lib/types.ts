@@ -7,7 +7,28 @@ export type ThoughtStyle =
   | 'question'
   | 'heading'
   | 'code'
-  | 'image';
+  | 'image'
+  | 'document'
+  | 'pdf';
+
+export type AttachedFileKind = 'image' | 'pdf' | 'doc' | 'other';
+
+export interface DriveAttachmentMeta {
+  driveFileId?: string;
+  fileName: string;
+  mimeType: string;
+  kind: AttachedFileKind;
+  webViewLink?: string;
+  /** Full editable text content for Google Docs / text files, or margin notes for PDFs */
+  contentText?: string;
+  /** Base64 data URL for embedded PDF viewing or annotated PDF snapshot */
+  pdfDataUrl?: string;
+  /** Base64 PNG overlay drawn on top of a PDF page */
+  annotationDataUrl?: string;
+  /** True when the original Google Drive file was opened from Google Picker */
+  source: 'google-drive' | 'local';
+  lastSyncedAt?: number;
+}
 
 export type InkColor = 'charcoal' | 'blue' | 'sienna' | 'forest' | 'graphite';
 
@@ -72,6 +93,7 @@ export interface Thought {
   x: number;
   y: number;
   width?: number;
+  scale?: number;
   text: string;
   style: ThoughtStyle;
   inkColor: InkColor;
@@ -80,6 +102,7 @@ export interface Thought {
   updatedAt: number;
   url?: string;
   imageDataUrl?: string;
+  fileMeta?: DriveAttachmentMeta;
   revisions: ThoughtRevision[];
   isAiSuggested?: boolean;
   aiRationale?: string;
@@ -133,12 +156,20 @@ export interface ActivityEntry {
   targetId?: string;
 }
 
+export interface ChatAppliedCanvasSummary {
+  title: string;
+  thoughtCount: number;
+  connectionCount: number;
+  focusThoughtId?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: number;
   pinCandidates?: { text: string; style: ThoughtStyle }[];
+  appliedCanvas?: ChatAppliedCanvasSummary;
 }
 
 export interface WorkspaceSnapshot {

@@ -3,7 +3,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
+  clampThoughtScale,
   computeContentBounds,
+  computeCornerResizeScale,
+  computePinchThoughtScale,
   computeViewportCenterPlacement,
   detectTextDirection,
   distancePointToStroke,
@@ -41,11 +44,16 @@ import {
   type ToolMode,
   type Workspace,
 } from '@/lib/types';
-import { ThoughtItem } from './ThoughtItem';
+import { ThoughtItem, type ResizeCorner } from './ThoughtItem';
 import { InkCanvasLayer } from './InkCanvasLayer';
 import { FloatingToolbar } from './FloatingToolbar';
 import { ContextualMenu } from './ContextualMenu';
 import { Minimap } from './Minimap';
+import { DriveFileEditorModal } from './DriveFileEditorModal';
+import type { AccountSummary } from './EntryDesk';
+import { classifyDriveMimeType } from '@/lib/drive-files';
+import { openGoogleDrivePicker } from '@/lib/google-picker';
+import { ensureWorkspaceAccessToken } from '@/src/lib/firebase';
 
 const INK_SHORTCUT_COLORS: InkColor[] = [
   'charcoal',
@@ -77,9 +85,14 @@ interface InfiniteCanvasProps {
   onOpenShortcuts: () => void;
   onCyclePaperTexture: () => void;
   onOpenTimeline: () => void;
+  account?: AccountSummary | null;
+  authBusy?: boolean;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
   onExportNotice?: (notice: { tone: 'info' | 'error'; text: string }) => void;
   onRegisterCanvasHandle?: (handle: {
     fitAll: () => void;
+    focusBounds: (bounds: Rect, rightInsetPx?: number) => void;
     jumpToThought: (thoughtId: string) => void;
     startQuickCapture: () => void;
   }) => void;
@@ -104,6 +117,10 @@ export function InfiniteCanvas({
   onOpenShortcuts,
   onCyclePaperTexture,
   onOpenTimeline,
+  account = null,
+  authBusy = false,
+  onSignIn,
+  onSignOut,
   onExportNotice,
   onRegisterCanvasHandle,
 }: InfiniteCanvasProps) {
@@ -120,6 +137,9 @@ export function InfiniteCanvas({
   const [imageStudioOpen, setImageStudioOpen] = useState(false);
   const [imageGenerating, setImageGenerating] = useState(false);
   const [imageGenError, setImageGenError] = useState<string | null>(null);
+  const [driveMenuOpen, setDriveMenuOpen] = useState(false);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [editingFileThoughtId, setEditingFileThoughtId] = useState<string | null>(null);
   const [snapToast, setSnapToast] = useState<string | null>(null);
 
   const [selectedThoughtIds, setSelectedThoughtIds] = useState<string[]>([]);
@@ -176,13 +196,35 @@ export function InfiniteCanvas({
   // Marquee multi-selection (Shift + drag on empty paper)
   const [marquee, setMarquee] = useState<{ start: Point; end: Point } | null>(null);
 
-  // Refs for smooth pointer gestures (mouse + multi-touch pinch/pan)
+  // Refs for smooth pointer gestures (mouse + multi-touch pinch/pan + corner/pinch resize)
+  const [resizingThoughtId, setResizingThoughtId] = useState<string | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pointerTargetThoughtRef = useRef<Map<number, string>>(new Map());
   const pinchStateRef = useRef<{
     initialDist: number;
     initialZoom: number;
     lastMidX: number;
     lastMidY: number;
+  } | null>(null);
+
+  const pinchThoughtRef = useRef<{
+    thoughtId: string;
+    initialDist: number;
+    initialScale: number;
+    currentScale: number;
+    changed: boolean;
+  } | null>(null);
+
+  const resizeThoughtRef = useRef<{
+    pointerId: number;
+    thoughtId: string;
+    corner: ResizeCorner;
+    startWorld: Point;
+    initialScale: number;
+    baseWidth: number;
+    baseHeight: number;
+    currentScale: number;
+    changed: boolean;
   } | null>(null);
 
   const panStateRef = useRef<{
@@ -230,20 +272,28 @@ export function InfiniteCanvas({
     return () => window.cancelAnimationFrame(raf);
   }, [quickDraftOpenedAt]);
 
+  const focusBounds = useCallback(
+    (bounds: Rect, rightInsetPx = 0) => {
+      const effectiveWidth = Math.max(320, viewport.width - rightInsetPx);
+      const nextCam = fitCameraToBounds(
+        bounds,
+        effectiveWidth,
+        viewport.height,
+        viewport.width < 640 ? 54 : 100
+      );
+      dispatch({ type: 'SET_CAMERA', camera: nextCam });
+    },
+    [viewport, dispatch]
+  );
+
   const fitAll = useCallback(() => {
     const bounds = computeContentBounds(workspace.thoughts, workspace.strokes);
     if (!bounds) {
       dispatch({ type: 'SET_CAMERA', camera: { x: 100, y: 80, zoom: 1 } });
       return;
     }
-    const nextCam = fitCameraToBounds(
-      bounds,
-      viewport.width,
-      viewport.height,
-      viewport.width < 640 ? 64 : 120
-    );
-    dispatch({ type: 'SET_CAMERA', camera: nextCam });
-  }, [workspace.thoughts, workspace.strokes, viewport, dispatch]);
+    focusBounds(bounds);
+  }, [workspace.thoughts, workspace.strokes, focusBounds, dispatch]);
 
   const jumpToWorld = useCallback(
     (worldX: number, worldY: number) => {
@@ -296,8 +346,8 @@ export function InfiniteCanvas({
   }, [viewport, camera]);
 
   useEffect(() => {
-    onRegisterCanvasHandle?.({ fitAll, jumpToThought, startQuickCapture });
-  }, [onRegisterCanvasHandle, fitAll, jumpToThought, startQuickCapture]);
+    onRegisterCanvasHandle?.({ fitAll, focusBounds, jumpToThought, startQuickCapture });
+  }, [onRegisterCanvasHandle, fitAll, focusBounds, jumpToThought, startQuickCapture]);
 
   const commitQuickDraft = useCallback(() => {
     if (!quickDraft) return;
@@ -434,6 +484,194 @@ export function InfiniteCanvas({
     [viewport, camera, dispatch, inkColor, onExportNotice]
   );
 
+  // Google Picker: pick Images, PDFs, or Google Docs directly onto the canvas
+  const handleOpenGooglePicker = useCallback(async () => {
+    setDriveLoading(true);
+    try {
+      const accessToken = await ensureWorkspaceAccessToken();
+      setDriveMenuOpen(false);
+      const pickedFiles = await openGoogleDrivePicker(accessToken);
+      if (pickedFiles.length === 0) return;
+
+      const baseCenter = computeViewportCenterPlacement(viewport, camera);
+      const placedIds: string[] = [];
+
+      for (let i = 0; i < pickedFiles.length; i++) {
+        const picked = pickedFiles[i];
+        const res = await fetch(
+          `/api/drive/file?fileId=${encodeURIComponent(picked.id)}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        );
+
+        const data = (await res.json()) as {
+          id?: string;
+          name?: string;
+          mimeType?: string;
+          kind?: 'image' | 'pdf' | 'doc' | 'other';
+          webViewLink?: string;
+          imageDataUrl?: string;
+          pdfDataUrl?: string;
+          contentText?: string;
+          error?: string;
+        };
+
+        if (!res.ok) {
+          onExportNotice?.({
+            tone: 'error',
+            text: data.error || `Could not open “${picked.name}” from Google Drive.`,
+          });
+          continue;
+        }
+
+        const kind =
+          data.kind || classifyDriveMimeType(data.mimeType || picked.mimeType, picked.name);
+        const fileName = data.name || picked.name;
+        const offsetX = (i % 3) * 300 - 110;
+        const offsetY = Math.floor(i / 3) * 240 - 90;
+        const id = createId('th');
+
+        dispatch({
+          type: 'ADD_THOUGHT',
+          thought: {
+            id,
+            x: Math.round(baseCenter.x + offsetX),
+            y: Math.round(baseCenter.y + offsetY),
+            width: kind === 'image' ? 280 : 284,
+            text: fileName,
+            style: kind === 'image' ? 'image' : kind === 'pdf' ? 'pdf' : 'document',
+            inkColor: kind === 'pdf' ? 'sienna' : 'blue',
+            rotation: Number(((Math.random() - 0.5) * 1.1).toFixed(2)),
+            imageDataUrl: kind === 'image' ? data.imageDataUrl : undefined,
+            fileMeta: {
+              driveFileId: data.id || picked.id,
+              fileName,
+              mimeType: data.mimeType || picked.mimeType,
+              kind,
+              webViewLink: data.webViewLink || picked.url,
+              contentText: data.contentText,
+              pdfDataUrl: data.pdfDataUrl,
+              source: 'google-drive',
+              lastSyncedAt: Date.now(),
+            },
+          },
+        });
+        placedIds.push(id);
+      }
+
+      if (placedIds.length > 0) {
+        setSelectedThoughtIds([placedIds[0]]);
+        setSelectedConnectionId(null);
+        onExportNotice?.({
+          tone: 'info',
+          text:
+            placedIds.length === 1
+              ? `Opened “${pickedFiles[0].name}” from Google Drive. Double-click or click Edit to modify it.`
+              : `Opened ${placedIds.length} files from Google Drive onto your sheet.`,
+        });
+      }
+    } catch (err) {
+      onExportNotice?.({
+        tone: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Could not open Google Drive Picker.',
+      });
+    } finally {
+      setDriveLoading(false);
+    }
+  }, [viewport, camera, dispatch, onExportNotice]);
+
+  // Save edited file back to Google Drive (only called after explicit confirmation in DriveFileEditorModal)
+  const handleSaveFileToDrive = useCallback(
+    async (params: {
+      thoughtId: string;
+      mode: 'update' | 'create_copy';
+      fileId?: string;
+      name: string;
+      mimeType: string;
+      targetDriveMimeType?: string;
+      textContent?: string;
+      base64Data?: string;
+    }) => {
+      const accessToken = await ensureWorkspaceAccessToken();
+      const res = await fetch('/api/drive/file', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          mode: params.mode,
+          fileId: params.fileId,
+          name: params.name,
+          mimeType: params.mimeType,
+          targetDriveMimeType: params.targetDriveMimeType,
+          textContent: params.textContent,
+          base64Data: params.base64Data,
+          confirmedByUser: true,
+        }),
+      });
+      const data = (await res.json()) as {
+        saved?: { id?: string; name?: string; webViewLink?: string };
+        error?: string;
+      };
+      if (!res.ok || !data.saved) {
+        throw new Error(data.error || 'Could not save edits to Google Drive.');
+      }
+      return data.saved;
+    },
+    []
+  );
+
+  // Spawn linked canvas thoughts from extracted Doc / PDF lines
+  const handleExtractThoughtsFromFile = useCallback(
+    (sourceThought: Thought, snippets: string[]) => {
+      const createdIds: string[] = [];
+      snippets.forEach((line, idx) => {
+        const angle = ((idx - (snippets.length - 1) / 2) * Math.PI) / 5;
+        const radius = 330;
+        const newId = createId('th');
+        dispatch({
+          type: 'ADD_THOUGHT',
+          thought: {
+            id: newId,
+            x: Math.round(sourceThought.x + Math.cos(angle) * radius + 120),
+            y: Math.round(sourceThought.y + Math.sin(angle) * radius),
+            text: line,
+            style: inferStyleFromText(line),
+            inkColor: 'charcoal',
+            rotation: Number(((Math.random() - 0.5) * 1.4).toFixed(2)),
+          },
+        });
+        dispatch({
+          type: 'ADD_CONNECTION',
+          connection: {
+            id: createId('conn'),
+            sourceId: sourceThought.id,
+            targetId: newId,
+            label: 'excerpt',
+            relationshipType: 'semantic',
+            status: 'confirmed',
+            inkColor: 'blue',
+            createdAt: Date.now(),
+          },
+        });
+        createdIds.push(newId);
+      });
+      if (createdIds.length > 0) {
+        setSelectedThoughtIds(createdIds);
+        onExportNotice?.({
+          tone: 'info',
+          text: `Extracted ${createdIds.length} linked thoughts from “${sourceThought.text}”.`,
+        });
+      }
+    },
+    [dispatch, onExportNotice]
+  );
+
   // Schedule hold-to-snap recognition whenever the user pauses while drawing
   const scheduleHoldSnap = useCallback(() => {
     clearHoldTimer();
@@ -489,6 +727,7 @@ export function InfiniteCanvas({
         setConnectPreview(null);
         setExportOpen(false);
         setImageStudioOpen(false);
+        setDriveMenuOpen(false);
         if (focusThoughtId) onSetFocusThoughtId(null);
         return;
       }
@@ -591,8 +830,14 @@ export function InfiniteCanvas({
       } else if (lower === 'j') {
         e.preventDefault();
         setExportOpen(false);
+        setDriveMenuOpen(false);
         setImageGenError(null);
         setImageStudioOpen((prev) => !prev);
+      } else if (lower === 'b') {
+        e.preventDefault();
+        setExportOpen(false);
+        setImageStudioOpen(false);
+        setDriveMenuOpen((prev) => !prev);
       } else if (lower === 'n') {
         e.preventDefault();
         startQuickCapture();
@@ -602,6 +847,7 @@ export function InfiniteCanvas({
       } else if (lower === 'x') {
         e.preventDefault();
         setImageStudioOpen(false);
+        setDriveMenuOpen(false);
         setExportOpen((prev) => !prev);
       } else if (lower === 'f' || (e.shiftKey && e.key === '!')) {
         e.preventDefault();
@@ -765,23 +1011,227 @@ export function InfiniteCanvas({
         const dataUrl = typeof reader.result === 'string' ? reader.result : '';
         if (!dataUrl) return;
         const center = screenToWorld(viewport.width / 2, viewport.height / 2, camera);
+        const id = createId('th');
+        const cleanName = file.name.replace(/\.[^/.]+$/, '');
         dispatch({
           type: 'ADD_THOUGHT',
           thought: {
+            id,
             x: Math.round(center.x - 130),
             y: Math.round(center.y - 110),
             width: 260,
-            text: file.name.replace(/\.[^/.]+$/, ''),
+            text: cleanName,
             style: 'image',
             inkColor: 'graphite',
             imageDataUrl: dataUrl,
+            fileMeta: {
+              fileName: file.name,
+              mimeType: file.type || 'image/png',
+              kind: 'image',
+              source: 'local',
+            },
             rotation: Number(((Math.random() - 0.5) * 1.8).toFixed(2)),
           },
         });
+        setSelectedThoughtIds([id]);
       };
       reader.readAsDataURL(file);
     },
     [viewport, camera, dispatch]
+  );
+
+  const handleUploadAnyFile = useCallback(
+    (file: File) => {
+      const kind = classifyDriveMimeType(file.type, file.name);
+      if (kind === 'image') {
+        handleInsertImage(file);
+        return;
+      }
+
+      const center = screenToWorld(viewport.width / 2, viewport.height / 2, camera);
+      const id = createId('th');
+
+      if (kind === 'pdf') {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const pdfDataUrl = typeof reader.result === 'string' ? reader.result : '';
+          if (!pdfDataUrl) return;
+          dispatch({
+            type: 'ADD_THOUGHT',
+            thought: {
+              id,
+              x: Math.round(center.x - 135),
+              y: Math.round(center.y - 90),
+              width: 276,
+              text: file.name,
+              style: 'pdf',
+              inkColor: 'sienna',
+              rotation: Number(((Math.random() - 0.5) * 1.2).toFixed(2)),
+              fileMeta: {
+                fileName: file.name,
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                pdfDataUrl,
+                contentText: '',
+                source: 'local',
+              },
+            },
+          });
+          setSelectedThoughtIds([id]);
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+
+      // Text / Markdown / CSV / JSON / Doc manuscript
+      const reader = new FileReader();
+      reader.onload = () => {
+        const contentText = typeof reader.result === 'string' ? reader.result : '';
+        dispatch({
+          type: 'ADD_THOUGHT',
+          thought: {
+            id,
+            x: Math.round(center.x - 140),
+            y: Math.round(center.y - 90),
+            width: 280,
+            text: file.name,
+            style: 'document',
+            inkColor: 'blue',
+            rotation: Number(((Math.random() - 0.5) * 1.2).toFixed(2)),
+            fileMeta: {
+              fileName: file.name,
+              mimeType: file.type || 'text/plain',
+              kind: 'doc',
+              contentText,
+              source: 'local',
+            },
+          },
+        });
+        setSelectedThoughtIds([id]);
+      };
+      reader.readAsText(file);
+    },
+    [viewport, camera, dispatch, handleInsertImage]
+  );
+
+  // Decide whether a 2-finger touch gesture should resize a thought or pan/zoom the canvas
+  const beginTwoFingerGesture = useCallback(
+    (containerRect: DOMRect) => {
+      const pts = Array.from(activePointersRef.current.values());
+      if (pts.length < 2) return;
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+
+      panStateRef.current = null;
+      dragThoughtRef.current = null;
+      resizeThoughtRef.current = null;
+      clearHoldTimer();
+      activeStrokeRef.current = null;
+      snappedLockRef.current = false;
+      setActiveStroke(null);
+
+      // Priority 1: either finger landed directly on a thought
+      let targetThought: Thought | undefined;
+      for (const tid of pointerTargetThoughtRef.current.values()) {
+        const found = workspace.thoughts.find((t) => t.id === tid && !t.isAiSuggested);
+        if (found) {
+          targetThought = found;
+          break;
+        }
+      }
+
+      // Priority 2: single selected thought whose padded rect encompasses the 2-finger midpoint
+      if (!targetThought && selectedThoughtIds.length === 1) {
+        const sel = workspace.thoughts.find(
+          (t) => t.id === selectedThoughtIds[0] && !t.isAiSuggested
+        );
+        if (sel) {
+          const worldMid = screenToWorld(
+            midX,
+            midY,
+            camera,
+            containerRect.left,
+            containerRect.top
+          );
+          const measured = thoughtSizes[sel.id];
+          const est = estimateThoughtRect(sel);
+          const w = measured?.w ?? est.width;
+          const h = measured?.h ?? est.height;
+          const pad = 96 / Math.max(0.4, camera.zoom);
+          if (
+            worldMid.x >= sel.x - pad &&
+            worldMid.x <= sel.x + w + pad &&
+            worldMid.y >= sel.y - pad &&
+            worldMid.y <= sel.y + h + pad
+          ) {
+            targetThought = sel;
+          }
+        }
+      }
+
+      if (targetThought) {
+        const initScale = clampThoughtScale(targetThought.scale ?? 1);
+        pinchStateRef.current = null;
+        pinchThoughtRef.current = {
+          thoughtId: targetThought.id,
+          initialDist: dist,
+          initialScale: initScale,
+          currentScale: initScale,
+          changed: false,
+        };
+        setSelectedThoughtIds([targetThought.id]);
+        setSelectedConnectionId(null);
+        setResizingThoughtId(targetThought.id);
+        return;
+      }
+
+      pinchThoughtRef.current = null;
+      setResizingThoughtId(null);
+      pinchStateRef.current = {
+        initialDist: dist,
+        initialZoom: camera.zoom,
+        lastMidX: midX,
+        lastMidY: midY,
+      };
+    },
+    [workspace.thoughts, selectedThoughtIds, camera, thoughtSizes, clearHoldTimer]
+  );
+
+  // Corner-handle drag resize for mouse & touch
+  const handleStartResize = useCallback(
+    (e: React.PointerEvent, thought: Thought, corner: ResizeCorner) => {
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      containerRef.current.setPointerCapture(e.pointerId);
+      const startWorld = screenToWorld(e.clientX, e.clientY, camera, rect.left, rect.top);
+      const initialScale = clampThoughtScale(thought.scale ?? 1);
+      const measured = thoughtSizes[thought.id];
+      const est = estimateThoughtRect(thought);
+      const baseWidth = Math.max(48, (measured?.w ?? est.width) / initialScale);
+      const baseHeight = Math.max(36, (measured?.h ?? est.height) / initialScale);
+
+      panStateRef.current = null;
+      dragThoughtRef.current = null;
+      pinchStateRef.current = null;
+      pinchThoughtRef.current = null;
+
+      resizeThoughtRef.current = {
+        pointerId: e.pointerId,
+        thoughtId: thought.id,
+        corner,
+        startWorld,
+        initialScale,
+        baseWidth,
+        baseHeight,
+        currentScale: initialScale,
+        changed: false,
+      };
+      setSelectedThoughtIds([thought.id]);
+      setSelectedConnectionId(null);
+      setResizingThoughtId(thought.id);
+    },
+    [camera, thoughtSizes]
   );
 
   // Canvas background pointer down
@@ -790,24 +1240,13 @@ export function InfiniteCanvas({
     const rect = containerRef.current.getBoundingClientRect();
 
     if (exportOpen) setExportOpen(false);
+    if (driveMenuOpen) setDriveMenuOpen(false);
 
     // Track pointers for mobile two-finger pinch & pan
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activePointersRef.current.size === 2) {
-      const pts = Array.from(activePointersRef.current.values());
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      pinchStateRef.current = {
-        initialDist: Math.max(10, dist),
-        initialZoom: camera.zoom,
-        lastMidX: (pts[0].x + pts[1].x) / 2,
-        lastMidY: (pts[0].y + pts[1].y) / 2,
-      };
-      panStateRef.current = null;
-      clearHoldTimer();
-      activeStrokeRef.current = null;
-      snappedLockRef.current = false;
-      setActiveStroke(null);
+      beginTwoFingerGesture(rect);
       return;
     }
 
@@ -904,7 +1343,29 @@ export function InfiniteCanvas({
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // Two-finger pinch-to-zoom & pan on touchscreens
+    // Two-finger pinch-to-resize on a specific thought
+    if (activePointersRef.current.size === 2 && pinchThoughtRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const nextScale = computePinchThoughtScale(
+        pinchThoughtRef.current.initialScale,
+        pinchThoughtRef.current.initialDist,
+        dist
+      );
+      if (Math.abs(nextScale - pinchThoughtRef.current.currentScale) >= 0.005) {
+        pinchThoughtRef.current.currentScale = nextScale;
+        pinchThoughtRef.current.changed = true;
+        dispatch({
+          type: 'SCALE_THOUGHT',
+          id: pinchThoughtRef.current.thoughtId,
+          scale: nextScale,
+          recordHistory: false,
+        });
+      }
+      return;
+    }
+
+    // Two-finger pinch-to-zoom & pan on empty canvas
     if (activePointersRef.current.size === 2 && pinchStateRef.current) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -933,6 +1394,33 @@ export function InfiniteCanvas({
     }
 
     const worldPt = screenToWorld(e.clientX, e.clientY, camera, rect.left, rect.top);
+
+    // Corner-handle drag resizing (mouse / single-finger touch)
+    if (resizeThoughtRef.current && resizeThoughtRef.current.pointerId === e.pointerId) {
+      const r = resizeThoughtRef.current;
+      const rawDx = worldPt.x - r.startWorld.x;
+      const rawDy = worldPt.y - r.startWorld.y;
+      const signedDx = r.corner === 'sw' ? -rawDx : rawDx;
+      const signedDy = r.corner === 'ne' ? -rawDy : rawDy;
+      const nextScale = computeCornerResizeScale(
+        r.baseWidth,
+        r.baseHeight,
+        signedDx,
+        signedDy,
+        r.initialScale
+      );
+      if (Math.abs(nextScale - r.currentScale) >= 0.005) {
+        r.currentScale = nextScale;
+        r.changed = true;
+        dispatch({
+          type: 'SCALE_THOUGHT',
+          id: r.thoughtId,
+          scale: nextScale,
+          recordHistory: false,
+        });
+      }
+      return;
+    }
 
     if (panStateRef.current && panStateRef.current.pointerId === e.pointerId) {
       const dx = e.clientX - panStateRef.current.startScreenX;
@@ -1022,8 +1510,34 @@ export function InfiniteCanvas({
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.delete(e.pointerId);
+    pointerTargetThoughtRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
       pinchStateRef.current = null;
+      if (pinchThoughtRef.current) {
+        if (pinchThoughtRef.current.changed) {
+          dispatch({
+            type: 'SCALE_THOUGHT',
+            id: pinchThoughtRef.current.thoughtId,
+            scale: pinchThoughtRef.current.currentScale,
+            recordHistory: true,
+          });
+        }
+        pinchThoughtRef.current = null;
+        setResizingThoughtId(null);
+      }
+    }
+
+    if (resizeThoughtRef.current && resizeThoughtRef.current.pointerId === e.pointerId) {
+      if (resizeThoughtRef.current.changed) {
+        dispatch({
+          type: 'SCALE_THOUGHT',
+          id: resizeThoughtRef.current.thoughtId,
+          scale: resizeThoughtRef.current.currentScale,
+          recordHistory: true,
+        });
+      }
+      resizeThoughtRef.current = null;
+      setResizingThoughtId(null);
     }
 
     if (panStateRef.current && panStateRef.current.pointerId === e.pointerId) {
@@ -1096,6 +1610,14 @@ export function InfiniteCanvas({
   const handleThoughtPointerDown = (e: React.PointerEvent, thought: Thought) => {
     if (tool === 'draw' || tool === 'erase' || spacePressed) return;
     e.stopPropagation();
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    pointerTargetThoughtRef.current.set(e.pointerId, thought.id);
+
+    if (activePointersRef.current.size === 2 && containerRef.current) {
+      beginTwoFingerGesture(containerRef.current.getBoundingClientRect());
+      return;
+    }
 
     if (quickDraft) {
       commitQuickDraft();
@@ -1210,8 +1732,8 @@ export function InfiniteCanvas({
       onDrop={(e) => {
         e.preventDefault();
         const file = e.dataTransfer.files?.[0];
-        if (file && file.type.startsWith('image/')) {
-          handleInsertImage(file);
+        if (file) {
+          handleUploadAnyFile(file);
         }
       }}
       className={`relative h-screen w-screen overflow-hidden bg-[#F8F5EE] paper-grain touch-none select-none ${cursorClass}`}
@@ -1264,6 +1786,7 @@ export function InfiniteCanvas({
               key={thought.id}
               thought={thought}
               isSelected={selectedThoughtIds.includes(thought.id)}
+              isResizing={resizingThoughtId === thought.id}
               isSearchMatch={isMatch}
               isFilteredOut={isFilteredOut}
               semanticScore={searchScores[thought.id]}
@@ -1272,11 +1795,15 @@ export function InfiniteCanvas({
               isEditing={editingThoughtId === thought.id}
               toolMode={tool}
               onPointerDown={handleThoughtPointerDown}
+              onStartResize={handleStartResize}
               onDoubleClick={(t) => {
-                if (t.style !== 'image') {
+                if (t.style === 'image' || t.style === 'document' || t.style === 'pdf') {
+                  setEditingFileThoughtId(t.id);
+                } else {
                   setEditingThoughtId(t.id);
                 }
               }}
+              onOpenFileEditor={(t) => setEditingFileThoughtId(t.id)}
               onCommitEdit={(id, nextText) => {
                 const trimmed = nextText.trim();
                 if (trimmed) {
@@ -1407,6 +1934,10 @@ export function InfiniteCanvas({
         focusThoughtId={focusThoughtId}
         aiBusyAction={aiBusyAction}
         onUpdateThought={(id, patch) => dispatch({ type: 'UPDATE_THOUGHT', id, patch })}
+        onScaleThought={(id, nextScale) =>
+          dispatch({ type: 'SCALE_THOUGHT', id, scale: nextScale, recordHistory: true })
+        }
+        onOpenFileEditor={(t) => setEditingFileThoughtId(t.id)}
         onDeleteSelectedThoughts={() => {
           dispatch({ type: 'DELETE_THOUGHTS', ids: selectedThoughtIds });
           setSelectedThoughtIds([]);
@@ -1482,9 +2013,20 @@ export function InfiniteCanvas({
         onOpenAskPanel={() => onOpenAskPanel(selectedThoughtIds)}
         onQuickAddThought={startQuickCapture}
         onInsertImage={handleInsertImage}
+        driveMenuOpen={driveMenuOpen}
+        onToggleDriveMenu={() => {
+          setExportOpen(false);
+          setImageStudioOpen(false);
+          setDriveMenuOpen((prev) => !prev);
+        }}
+        onCloseDriveMenu={() => setDriveMenuOpen(false)}
+        driveLoading={driveLoading}
+        onOpenGooglePicker={handleOpenGooglePicker}
+        onUploadAnyFile={handleUploadAnyFile}
         exportOpen={exportOpen}
         onToggleExportOpen={() => {
           setImageStudioOpen(false);
+          setDriveMenuOpen(false);
           setExportOpen((prev) => !prev);
         }}
         onCloseExport={() => setExportOpen(false)}
@@ -1493,6 +2035,7 @@ export function InfiniteCanvas({
         imageStudioOpen={imageStudioOpen}
         onToggleImageStudio={() => {
           setExportOpen(false);
+          setDriveMenuOpen(false);
           setImageGenError(null);
           setImageStudioOpen((prev) => !prev);
         }}
@@ -1508,6 +2051,33 @@ export function InfiniteCanvas({
         onToggleVoice={voice.toggleRecording}
         onCancelVoice={voice.cancelRecording}
         onClearVoiceError={voice.clearError}
+        paperTexture={workspace.paperTexture}
+        onCyclePaperTexture={onCyclePaperTexture}
+        onOpenTimeline={onOpenTimeline}
+        onOpenShortcuts={onOpenShortcuts}
+        account={account}
+        authBusy={authBusy}
+        onSignIn={onSignIn}
+        onSignOut={onSignOut}
+      />
+
+      {/* Interactive Image / PDF / Google Docs Studio */}
+      <DriveFileEditorModal
+        thought={
+          editingFileThoughtId
+            ? workspace.thoughts.find((t) => t.id === editingFileThoughtId) ?? null
+            : null
+        }
+        onClose={() => setEditingFileThoughtId(null)}
+        onSaveToCanvas={(thoughtId, patch) => {
+          dispatch({
+            type: 'UPDATE_THOUGHT',
+            id: thoughtId,
+            patch,
+          });
+        }}
+        onSaveToDrive={handleSaveFileToDrive}
+        onExtractThoughts={handleExtractThoughtsFromFile}
       />
     </div>
   );
