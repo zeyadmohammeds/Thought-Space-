@@ -1,0 +1,111 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@layer base {
+  :root {
+    --paper-bg: #F8F5EE;
+    --paper-surface: #F2EDE2;
+    --paper-elevated: #FBF9F4;
+    --paper-rule: #E3DCCD;
+    --ink-primary: #1F232B;
+    --ink-secondary: #5B574F;
+    --ink-muted: #868074;
+    --ink-blue: #274878;
+    --ink-sienna: #A64B2A;
+    --ink-forest: #2E5A44;
+  }
+
+  body {
+    font-family: var(--font-sans), var(--font-arabic), system-ui, -apple-system, sans-serif;
+    background-color: var(--paper-bg);
+    color: var(--ink-primary);
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-display), var(--font-arabic-serif), Georgia, serif;
+}
+
+.font-handwritten {
+  font-family: var(--font-hand), var(--font-arabic-hand), var(--font-arabic-serif), cursive;
+}
+
+.font-body {
+  font-family: var(--font-sans), var(--font-arabic), system-ui, sans-serif;
+}
+
+.font-code {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Subtle cotton paper grain overlay */
+.paper-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='paperNoise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23paperNoise)' opacity='0.032'/%3E%3C/svg%3E");
+}
+
+/* Notebook paper surface patterns in world space */
+.paper-texture-dots {
+  background-image: radial-gradient(circle, rgba(39, 72, 120, 0.14) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.paper-texture-ruled {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 35px,
+    rgba(39, 72, 120, 0.085) 35px,
+    rgba(39, 72, 120, 0.085) 36px
+  );
+}
+
+.paper-texture-grid {
+  background-image:
+    linear-gradient(to right, rgba(134, 128, 116, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(134, 128, 116, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Markdown prose inside Ask Your Canvas drawer */
+.canvas-prose p {
+  margin-bottom: 0.65rem;
+  line-height: 1.65;
+}
+.canvas-prose p:last-child {
+  margin-bottom: 0;
+}
+.canvas-prose ul,
+.canvas-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+.canvas-prose ul {
+  list-style-type: disc;
+}
+.canvas-prose ol {
+  list-style-type: decimal;
+}
+.canvas-prose li {
+  margin-bottom: 0.3rem;
+  line-height: 1.55;
+}
+.canvas-prose strong {
+  font-weight: 600;
+  color: #1F232B;
+}
+.canvas-prose code {
+  font-family: var(--font-mono), monospace;
+  font-size: 0.85em;
+  background: rgba(39, 72, 120, 0.07);
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

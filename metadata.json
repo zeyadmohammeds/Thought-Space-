@@ -1,0 +1,6 @@
+{
+  "name": "Thoughtspace",
+  "description": "An infinite, paper-inspired spatial thinking canvas with organic ink connections and contextual Gemini intelligence.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,594 @@
+'use client';
+
+import React, { useRef, useState } from 'react';
+import {
+  Check,
+  Download,
+  Eraser,
+  FileImage,
+  FileText,
+  GitBranch,
+  ImagePlus,
+  Loader2,
+  Maximize2,
+  Mic,
+  Minus,
+  MousePointer2,
+  PenLine,
+  PenTool,
+  Plus,
+  Redo2,
+  Sparkles,
+  Square,
+  Type,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
+  INK_HEX,
+  INK_LABELS,
+  type InkColor,
+  type ToolMode,
+} from '@/lib/types';
+import type { ExportFormat, ExportScope } from '@/lib/canvas-export';
+import type { VoiceCaptureStatus } from '@/hooks/use-voice-capture';
+
+interface FloatingToolbarProps {
+  tool: ToolMode;
+  onSelectTool: (tool: ToolMode) => void;
+  inkColor: InkColor;
+  onSelectInkColor: (color: InkColor) => void;
+  penSize: number;
+  onSelectPenSize: (size: number) => void;
+  writeHandwriting: boolean;
+  onToggleWriteHandwriting: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  zoom: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onFitView: () => void;
+  onOpenAskPanel: () => void;
+  onQuickAddThought: () => void;
+  onInsertImage: (file: File) => void;
+  exportOpen: boolean;
+  onToggleExportOpen: () => void;
+  onCloseExport: () => void;
+  exportBusy: ExportFormat | null;
+  onExport: (scope: ExportScope, format: ExportFormat) => void;
+  snapToast: string | null;
+  voiceStatus: VoiceCaptureStatus;
+  voiceElapsedSec: number;
+  voiceLivePreview: string;
+  voiceError: string | null;
+  onToggleVoice: () => void;
+  onCancelVoice: () => void;
+  onClearVoiceError: () => void;
+}
+
+const INK_OPTIONS: InkColor[] = ['charcoal', 'blue', 'sienna', 'forest', 'graphite'];
+
+function formatVoiceTimer(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+export function FloatingToolbar({
+  tool,
+  onSelectTool,
+  inkColor,
+  onSelectInkColor,
+  penSize,
+  onSelectPenSize,
+  writeHandwriting,
+  onToggleWriteHandwriting,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  zoom,
+  onZoomIn,
+  onZoomOut,
+  onFitView,
+  onOpenAskPanel,
+  onQuickAddThought,
+  onInsertImage,
+  exportOpen,
+  onToggleExportOpen,
+  onCloseExport,
+  exportBusy,
+  onExport,
+  snapToast,
+  voiceStatus,
+  voiceElapsedSec,
+  voiceLivePreview,
+  voiceError,
+  onToggleVoice,
+  onCancelVoice,
+  onClearVoiceError,
+}: FloatingToolbarProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [exportScope, setExportScope] = useState<ExportScope>('viewport');
+
+  const tools: { id: ToolMode; label: string; shortcut: string; icon: React.ReactNode }[] = [
+    { id: 'select', label: 'Select', shortcut: 'V', icon: <MousePointer2 className="h-4 w-4" /> },
+    { id: 'write', label: 'Write', shortcut: 'T', icon: <Type className="h-4 w-4" /> },
+    { id: 'draw', label: 'Draw', shortcut: 'D', icon: <PenTool className="h-4 w-4" /> },
+    { id: 'erase', label: 'Erase', shortcut: 'E', icon: <Eraser className="h-4 w-4" /> },
+    { id: 'connect', label: 'Connect', shortcut: 'C', icon: <GitBranch className="h-4 w-4" /> },
+  ];
+
+  const isListening = voiceStatus === 'listening';
+  const isTranscribing = voiceStatus === 'transcribing';
+
+  return (
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className="pointer-events-none fixed inset-x-0 bottom-3 z-30 flex flex-col items-center gap-2 px-3"
+    >
+      {/* Shape snap feedback strip */}
+      {snapToast && !isListening && !isTranscribing && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-auto rounded-lg border border-[#274878]/35 bg-[#FBF9F4]/96 px-3 py-1 text-xs font-medium text-[#274878] shadow-sm backdrop-blur-sm"
+        >
+          {snapToast}
+        </div>
+      )}
+
+      {/* Export PNG / Vector PDF popover */}
+      {exportOpen && !isListening && !isTranscribing && (
+        <div
+          role="dialog"
+          aria-label="Export canvas as PNG or Vector PDF"
+          className="pointer-events-auto flex flex-col gap-2.5 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/98 p-3 shadow-[0_10px_30px_rgba(31,35,43,0.12)] backdrop-blur-sm w-[300px] max-w-[92vw]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#68635A]">
+              Export Canvas
+            </span>
+            <button
+              type="button"
+              onClick={onCloseExport}
+              aria-label="Close export menu"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[#68635A] hover:bg-[#EFEAE0]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Export scope"
+            className="grid grid-cols-2 gap-1 rounded-lg bg-[#EFEAE0] p-1"
+          >
+            {(
+              [
+                { id: 'viewport', label: 'Current View' },
+                { id: 'full', label: 'Full Canvas' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={exportScope === opt.id}
+                onClick={() => setExportScope(opt.id)}
+                className={[
+                  'rounded-md py-1.5 text-xs font-medium transition-colors',
+                  exportScope === opt.id
+                    ? 'bg-[#FBF9F4] text-[#1F232B] shadow-xs'
+                    : 'text-[#68635A] hover:text-[#1F232B]',
+                ].join(' ')}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={Boolean(exportBusy)}
+              onClick={() => onExport(exportScope, 'png')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DDD5C5] bg-[#F8F5EE] px-3 py-2 text-xs font-medium text-[#1F232B] hover:border-[#274878]/50 hover:bg-[#EFEAE0] disabled:opacity-50 transition-colors"
+            >
+              {exportBusy === 'png' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#274878]" />
+              ) : (
+                <FileImage className="h-3.5 w-3.5 text-[#274878]" />
+              )}
+              <span>PNG Image</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={Boolean(exportBusy)}
+              onClick={() => onExport(exportScope, 'pdf')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1F232B] px-3 py-2 text-xs font-medium text-[#F8F5EE] hover:bg-[#2F3541] disabled:opacity-50 transition-colors"
+            >
+              {exportBusy === 'pdf' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" />
+              )}
+              <span>Vector PDF</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Voice capture live feedback strip */}
+      {(isListening || isTranscribing) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-auto flex max-w-[92vw] sm:max-w-md items-center gap-2.5 rounded-xl border border-[#A64B2A]/40 bg-[#FBF9F4]/98 px-3.5 py-2 shadow-[0_6px_22px_rgba(31,35,43,0.1)] backdrop-blur-sm"
+        >
+          {isTranscribing ? (
+            <>
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#274878]" />
+              <span className="text-xs font-medium text-[#1F232B] whitespace-nowrap">
+                Transcribing spoken thought…
+              </span>
+            </>
+          ) : (
+            <>
+              <Mic className="h-4 w-4 shrink-0 text-[#A64B2A]" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#1F232B]">
+                  <span>Listening</span>
+                  <span className="font-code text-[11px] tabular-nums text-[#868074]">
+                    {formatVoiceTimer(voiceElapsedSec)}
+                  </span>
+                </div>
+                {voiceLivePreview && (
+                  <p
+                    dir="auto"
+                    className="mt-0.5 truncate text-xs text-[#5B574F]"
+                  >
+                    “{voiceLivePreview}”
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onToggleVoice}
+                aria-label="Stop recording and place thought"
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#274878] px-2.5 text-xs font-medium text-[#F8F5EE] hover:bg-[#1E3961] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Place</span>
+              </button>
+              <button
+                type="button"
+                onClick={onCancelVoice}
+                aria-label="Cancel voice recording"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#68635A] hover:bg-[#EFEAE0] hover:text-[#1F232B] shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Honest voice capture error banner */}
+      {voiceError && !isListening && !isTranscribing && (
+        <div
+          role="alert"
+          className="pointer-events-auto flex max-w-[92vw] sm:max-w-md items-center gap-2 rounded-xl border border-[#A64B2A]/35 bg-[#FBF4F0] px-3.5 py-2 text-xs text-[#8A3B1E] shadow-sm"
+        >
+          <span>{voiceError}</span>
+          <button
+            type="button"
+            onClick={onClearVoiceError}
+            aria-label="Dismiss voice capture error"
+            className="rounded p-0.5 opacity-70 hover:opacity-100 shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Contextual pen ink, handwriting font & nib sub-strip when Draw or Write tool is active */}
+      {(tool === 'draw' || tool === 'write') &&
+        !exportOpen &&
+        !isListening &&
+        !isTranscribing && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/95 px-3 py-1.5 shadow-[0_4px_18px_rgba(31,35,43,0.08)] backdrop-blur-sm">
+            <div className="flex items-center gap-1.5" role="group" aria-label="Ink color">
+              {INK_OPTIONS.map((color, idx) => (
+                <button
+                  key={color}
+                  type="button"
+                  onClick={() => onSelectInkColor(color)}
+                  aria-label={`${INK_LABELS[color]} (${idx + 1})`}
+                  title={`${INK_LABELS[color]} (${idx + 1})`}
+                  aria-pressed={inkColor === color}
+                  className={[
+                    'flex h-6 w-6 items-center justify-center rounded-full transition-transform',
+                    inkColor === color
+                      ? 'ring-2 ring-[#274878] ring-offset-1 ring-offset-[#FBF9F4] scale-105'
+                      : 'hover:scale-105',
+                  ].join(' ')}
+                >
+                  <span
+                    className="h-3.5 w-3.5 rounded-full"
+                    style={{ backgroundColor: INK_HEX[color] }}
+                  />
+                </button>
+              ))}
+            </div>
+
+            {tool === 'draw' && (
+              <>
+                <span aria-hidden="true" className="h-4 w-px bg-[#E3DCCD]" />
+                <div className="flex items-center gap-1" role="group" aria-label="Pen thickness">
+                  {[
+                    { label: 'Fine pen', val: 2 },
+                    { label: 'Medium pen', val: 3.5 },
+                    { label: 'Broad nib', val: 6 },
+                  ].map((nib) => (
+                    <button
+                      key={nib.val}
+                      type="button"
+                      onClick={() => onSelectPenSize(nib.val)}
+                      aria-label={nib.label}
+                      aria-pressed={penSize === nib.val}
+                      className={[
+                        'flex h-7 w-7 items-center justify-center rounded-md transition-colors',
+                        penSize === nib.val
+                          ? 'bg-[#274878]/12 text-[#274878]'
+                          : 'text-[#5B574F] hover:bg-[#EFEAE0]',
+                      ].join(' ')}
+                    >
+                      <span
+                        className="rounded-full bg-current"
+                        style={{
+                          width: Math.max(4, nib.val * 1.9),
+                          height: Math.max(4, nib.val * 1.9),
+                        }}
+                      />
+                    </button>
+                  ))}
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:inline h-4 w-px bg-[#E3DCCD]"
+                />
+                <span className="hidden sm:inline text-[11px] text-[#868074] whitespace-nowrap">
+                  Hold still to snap lines &amp; shapes
+                </span>
+              </>
+            )}
+
+            {tool === 'write' && (
+              <>
+                <span aria-hidden="true" className="h-4 w-px bg-[#E3DCCD]" />
+                <button
+                  type="button"
+                  onClick={onToggleWriteHandwriting}
+                  aria-pressed={writeHandwriting}
+                  aria-label="Toggle handwriting font (H)"
+                  title="Handwriting font (H)"
+                  className={[
+                    'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
+                    writeHandwriting
+                      ? 'bg-[#1F232B] text-[#F8F5EE]'
+                      : 'text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B]',
+                  ].join(' ')}
+                >
+                  <PenLine className="h-3.5 w-3.5" />
+                  <span className="font-handwritten text-[16px] leading-none">
+                    Handwriting
+                  </span>
+                </button>
+
+                <span aria-hidden="true" className="h-4 w-px bg-[#E3DCCD]" />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors whitespace-nowrap"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>Clip image</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) onInsertImage(file);
+                    e.target.value = '';
+                  }}
+                />
+              </>
+            )}
+          </div>
+        )}
+
+      {/* Primary minimal floating tray (desktop & ergonomic thumb dock on mobile <= 15% height) */}
+      <nav
+        aria-label="Canvas tools"
+        className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#DDD5C5] bg-[#FBF9F4]/96 p-1.5 shadow-[0_8px_28px_rgba(31,35,43,0.09)] backdrop-blur-sm"
+      >
+        {tools.map((item) => {
+          const active = tool === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectTool(item.id)}
+              aria-label={`${item.label} tool (${item.shortcut})`}
+              aria-pressed={active}
+              title={`${item.label} (${item.shortcut})`}
+              className={[
+                'flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
+                active
+                  ? 'bg-[#1F232B] text-[#F8F5EE]'
+                  : 'text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B]',
+              ].join(' ')}
+            >
+              {item.icon}
+              <span className="hidden md:inline">{item.label}</span>
+            </button>
+          );
+        })}
+
+        {/* Voice-to-text thought capture microphone trigger */}
+        <button
+          type="button"
+          onClick={onToggleVoice}
+          disabled={isTranscribing}
+          aria-label={
+            isListening
+              ? 'Stop voice recording and place thought'
+              : isTranscribing
+              ? 'Transcribing voice thought'
+              : 'Voice thought capture (M)'
+          }
+          aria-pressed={isListening}
+          title={isListening ? 'Stop & place thought (M)' : 'Speak a thought (M)'}
+          className={[
+            'flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60',
+            isListening
+              ? 'bg-[#A64B2A] text-[#F8F5EE]'
+              : 'text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B]',
+          ].join(' ')}
+        >
+          {isTranscribing ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : isListening ? (
+            <Square className="h-3.5 w-3.5 fill-current" />
+          ) : (
+            <Mic className="h-4 w-4" />
+          )}
+          <span className="hidden xl:inline">
+            {isListening ? 'Stop' : isTranscribing ? 'Transcribing' : 'Speak'}
+          </span>
+        </button>
+
+        <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-[#E3DCCD] sm:block" />
+
+        {/* Quick write capture button for mobile ergonomics */}
+        <button
+          type="button"
+          onClick={onQuickAddThought}
+          aria-label="Capture thought here (N)"
+          title="Quick capture thought (N)"
+          className="flex sm:hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-[#274878] text-[#F8F5EE] shrink-0"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+
+        {/* Undo / Redo */}
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          aria-label="Undo (U)"
+          title="Undo (U or Ctrl+Z)"
+          className="flex min-h-[44px] min-w-[40px] sm:min-h-[38px] sm:min-w-[36px] items-center justify-center rounded-xl text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] disabled:opacity-35 disabled:hover:bg-transparent transition-colors shrink-0"
+        >
+          <Undo2 className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={!canRedo}
+          aria-label="Redo (Y)"
+          title="Redo (Y or Ctrl+Shift+Z)"
+          className="hidden sm:flex min-h-[38px] min-w-[36px] items-center justify-center rounded-xl text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] disabled:opacity-35 disabled:hover:bg-transparent transition-colors shrink-0"
+        >
+          <Redo2 className="h-4 w-4" />
+        </button>
+
+        <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-[#E3DCCD] md:block" />
+
+        {/* Zoom controls (desktop/tablet) */}
+        <div className="hidden md:flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onZoomOut}
+            aria-label="Zoom out (-)"
+            title="Zoom out (-)"
+            className="flex h-9 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onFitView}
+            aria-label="Fit entire canvas in view (F)"
+            title="Overview: Fit all thoughts (F)"
+            className="h-9 min-w-[46px] rounded-lg px-1.5 text-center font-code text-xs tabular-nums text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={onZoomIn}
+            aria-label="Zoom in (+)"
+            title="Zoom in (+)"
+            className="flex h-9 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onFitView}
+            aria-label="Overview mode (F)"
+            title="Fit all (F)"
+            className="flex h-9 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-[#E3DCCD]" />
+
+        {/* Export PNG / Vector PDF trigger */}
+        <button
+          type="button"
+          onClick={onToggleExportOpen}
+          aria-expanded={exportOpen}
+          aria-label="Export canvas to PNG or Vector PDF (X)"
+          title="Export PNG or Vector PDF (X)"
+          className={[
+            'flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 items-center justify-center gap-1.5 rounded-xl px-2.5 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
+            exportOpen
+              ? 'bg-[#1F232B] text-[#F8F5EE]'
+              : 'text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B]',
+          ].join(' ')}
+        >
+          {exportBusy ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Download className="h-4 w-4" />
+          )}
+          <span className="hidden lg:inline">Export</span>
+        </button>
+
+        {/* Contextual Ask Canvas trigger */}
+        <button
+          type="button"
+          onClick={onOpenAskPanel}
+          aria-label="Ask your canvas with AI (A)"
+          title="Ask Your Canvas (A)"
+          className="flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-[#274878] px-3 sm:px-3.5 text-[13px] font-medium text-[#F8F5EE] hover:bg-[#1E3961] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Ask Canvas</span>
+        </button>
+      </nav>
+    </div>
+  );
+}
