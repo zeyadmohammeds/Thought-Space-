@@ -21,6 +21,7 @@ const SHORTCUT_GROUPS: Array<{
       { key: 'E', label: 'Erase ink' },
       { key: 'C', label: 'Connect thoughts' },
       { key: 'M', label: 'Speak (voice thought)' },
+      { key: 'J', label: 'AI Reference Image' },
       { key: 'N', label: 'New thought at center' },
     ],
   },

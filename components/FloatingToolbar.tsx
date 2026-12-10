@@ -58,6 +58,16 @@ interface FloatingToolbarProps {
   onCloseExport: () => void;
   exportBusy: ExportFormat | null;
   onExport: (scope: ExportScope, format: ExportFormat) => void;
+  imageStudioOpen: boolean;
+  onToggleImageStudio: () => void;
+  onCloseImageStudio: () => void;
+  imageGenerating: boolean;
+  imageGenError: string | null;
+  onGenerateReferenceImage: (params: {
+    prompt: string;
+    aspectRatio: '4:3' | '1:1' | '16:9';
+    palette: 'editorial' | 'sepia' | 'blueprint';
+  }) => void;
   snapToast: string | null;
   voiceStatus: VoiceCaptureStatus;
   voiceElapsedSec: number;
@@ -101,6 +111,12 @@ export function FloatingToolbar({
   onCloseExport,
   exportBusy,
   onExport,
+  imageStudioOpen,
+  onToggleImageStudio,
+  onCloseImageStudio,
+  imageGenerating,
+  imageGenError,
+  onGenerateReferenceImage,
   snapToast,
   voiceStatus,
   voiceElapsedSec,
@@ -112,6 +128,9 @@ export function FloatingToolbar({
 }: FloatingToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [exportScope, setExportScope] = useState<ExportScope>('viewport');
+  const [imgPrompt, setImgPrompt] = useState('');
+  const [imgAspect, setImgAspect] = useState<'4:3' | '1:1' | '16:9'>('4:3');
+  const [imgPalette, setImgPalette] = useState<'editorial' | 'sepia' | 'blueprint'>('editorial');
 
   const tools: { id: ToolMode; label: string; shortcut: string; icon: React.ReactNode }[] = [
     { id: 'select', label: 'Select', shortcut: 'V', icon: <MousePointer2 className="h-4 w-4" /> },
@@ -141,8 +160,153 @@ export function FloatingToolbar({
         </div>
       )}
 
+      {/* Hidden file input shared by Clip Image & Reference Image Studio */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            onInsertImage(file);
+            onCloseImageStudio();
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* AI Reference Image Studio popover */}
+      {imageStudioOpen && !isListening && !isTranscribing && (
+        <div
+          role="dialog"
+          aria-label="Generate AI reference image"
+          className="pointer-events-auto flex flex-col gap-2.5 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/98 p-3.5 shadow-[0_12px_34px_rgba(31,35,43,0.14)] backdrop-blur-sm w-[348px] max-w-[92vw]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <ImagePlus className="h-3.5 w-3.5 text-[#274878]" />
+              <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[#68635A]">
+                AI Reference Image
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onCloseImageStudio}
+              aria-label="Close AI image studio"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[#68635A] hover:bg-[#EFEAE0]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!imgPrompt.trim() || imageGenerating) return;
+              onGenerateReferenceImage({
+                prompt: imgPrompt.trim(),
+                aspectRatio: imgAspect,
+                palette: imgPalette,
+              });
+            }}
+            className="flex flex-col gap-2.5"
+          >
+            <input
+              type="text"
+              autoFocus
+              dir="auto"
+              value={imgPrompt}
+              onChange={(e) => setImgPrompt(e.target.value)}
+              placeholder="Describe a visual reference, diagram, or sketch…"
+              aria-label="Reference image prompt"
+              className="w-full rounded-lg border border-[#DDD5C5] bg-[#F8F5EE] px-2.5 py-2 text-xs text-[#1F232B] outline-none placeholder:text-[#868074] focus:border-[#274878]"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1" role="group" aria-label="Aspect ratio">
+                {(['4:3', '1:1', '16:9'] as const).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    onClick={() => setImgAspect(ratio)}
+                    aria-pressed={imgAspect === ratio}
+                    className={[
+                      'rounded-md px-2 py-1 font-code text-[11px] transition-colors',
+                      imgAspect === ratio
+                        ? 'bg-[#1F232B] text-[#F8F5EE]'
+                        : 'bg-[#EFEAE0] text-[#5B574F] hover:text-[#1F232B]',
+                    ].join(' ')}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1" role="group" aria-label="Ink palette">
+                {(
+                  [
+                    { id: 'editorial', label: 'Ink' },
+                    { id: 'sepia', label: 'Sepia' },
+                    { id: 'blueprint', label: 'Blue' },
+                  ] as const
+                ).map((pal) => (
+                  <button
+                    key={pal.id}
+                    type="button"
+                    onClick={() => setImgPalette(pal.id)}
+                    aria-pressed={imgPalette === pal.id}
+                    className={[
+                      'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                      imgPalette === pal.id
+                        ? 'bg-[#274878] text-[#F8F5EE]'
+                        : 'bg-[#EFEAE0] text-[#5B574F] hover:text-[#1F232B]',
+                    ].join(' ')}
+                  >
+                    {pal.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {imageGenError && (
+              <p role="alert" className="text-[11px] text-[#A64B2A]">
+                {imageGenError}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={!imgPrompt.trim() || imageGenerating}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#274878] px-3 py-2 text-xs font-medium text-[#F8F5EE] hover:bg-[#1E3961] disabled:opacity-45 transition-colors"
+              >
+                {imageGenerating ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Composing plate…</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Generate &amp; Drop</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center rounded-lg border border-[#DDD5C5] bg-[#F8F5EE] px-2.5 py-2 text-xs font-medium text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors whitespace-nowrap"
+              >
+                Upload
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Export PNG / Vector PDF popover */}
-      {exportOpen && !isListening && !isTranscribing && (
+      {exportOpen && !imageStudioOpen && !isListening && !isTranscribing && (
         <div
           role="dialog"
           aria-label="Export canvas as PNG or Vector PDF"
@@ -299,6 +463,7 @@ export function FloatingToolbar({
       {/* Contextual pen ink, handwriting font & nib sub-strip when Draw or Write tool is active */}
       {(tool === 'draw' || tool === 'write') &&
         !exportOpen &&
+        !imageStudioOpen &&
         !isListening &&
         !isTranscribing && (
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/95 px-3 py-1.5 shadow-[0_4px_18px_rgba(31,35,43,0.08)] backdrop-blur-sm">
@@ -399,17 +564,6 @@ export function FloatingToolbar({
                   <ImagePlus className="h-3.5 w-3.5" />
                   <span>Clip image</span>
                 </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) onInsertImage(file);
-                    e.target.value = '';
-                  }}
-                />
               </>
             )}
           </div>
@@ -474,6 +628,28 @@ export function FloatingToolbar({
           <span className="hidden xl:inline">
             {isListening ? 'Stop' : isTranscribing ? 'Transcribing' : 'Speak'}
           </span>
+        </button>
+
+        {/* AI Reference Image generator trigger */}
+        <button
+          type="button"
+          onClick={onToggleImageStudio}
+          aria-expanded={imageStudioOpen}
+          aria-label="Generate AI reference image (J)"
+          title="AI Reference Image (J)"
+          className={[
+            'flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0',
+            imageStudioOpen
+              ? 'bg-[#1F232B] text-[#F8F5EE]'
+              : 'text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B]',
+          ].join(' ')}
+        >
+          {imageGenerating ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <ImagePlus className="h-4 w-4" />
+          )}
+          <span className="hidden xl:inline">Image</span>
         </button>
 
         <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px bg-[#E3DCCD] sm:block" />

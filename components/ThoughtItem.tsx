@@ -226,16 +226,16 @@ export function ThoughtItem({
         </div>
       )}
 
-      {/* Image clipping style */}
+      {/* Image clipping / AI reference visual plate */}
       {thought.style === 'image' && thought.imageDataUrl && (
-        <div className="mb-1.5 overflow-hidden rounded-[3px] border border-[#DDD5C5] bg-[#FBF9F4] p-1.5 shadow-[0_2px_10px_rgba(31,35,43,0.06)]">
+        <div className="mb-1.5 overflow-hidden rounded-[4px] border border-[#DDD5C5] bg-[#FBF9F4] p-1.5 shadow-[0_3px_14px_rgba(31,35,43,0.07)]">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={thought.imageDataUrl}
             alt={thought.text || 'Mounted visual note'}
             referrerPolicy="no-referrer"
             draggable={false}
-            className="max-h-[210px] w-full object-cover rounded-[2px]"
+            className="max-h-[240px] min-w-[220px] max-w-[320px] w-full object-contain rounded-[2px]"
           />
         </div>
       )}

@@ -79,6 +79,7 @@ export function InkCanvasLayer({
     return estimateThoughtRect(t);
   };
 
+  const [sessionMountTs] = React.useState<number>(() => Date.now());
   const allStrokes = activeStroke ? [...strokes, activeStroke] : strokes;
   const isSearchFiltering = Boolean(searchFilterIds);
 
@@ -222,7 +223,7 @@ export function InkCanvasLayer({
           );
         })}
 
-        {/* Organic curved connections & hand-drawn arrowheads */}
+        {/* Organic curved connections with flowing fountain-ink reveal & hand-drawn arrowheads */}
         {connections.map((conn) => {
           const source = thoughtMap.get(conn.sourceId);
           const target = thoughtMap.get(conn.targetId);
@@ -246,16 +247,23 @@ export function InkCanvasLayer({
             ? INK_HEX.sienna
             : INK_HEX[conn.inkColor ?? 'blue'] ?? INK_HEX.blue;
 
+          const baseWidth = isSelected ? 2.45 : isSuggested ? 1.55 : 1.85;
+          const isFreshInk = conn.createdAt >= sessionMountTs - 500;
+          const inkDuration = isFreshInk ? 0.88 : 0.48;
+          const arrowDelay = isFreshInk ? 0.68 : 0.32;
+
           return (
             <g
               key={conn.id}
+              data-connection-id={conn.id}
+              data-ink-reveal={isFreshInk ? 'flowing' : 'settled'}
               opacity={
                 !isSearchVisible
                   ? 0
                   : isFocusRelated
                   ? isSuggested
                     ? 0.82
-                    : 0.9
+                    : 0.92
                   : 0.14
               }
               style={{ pointerEvents: isSearchVisible ? 'auto' : 'none' }}
@@ -272,25 +280,92 @@ export function InkCanvasLayer({
                 stroke="transparent"
                 strokeWidth={18}
               />
+
+              {/* Wet-ink capillary bleed halo soaking into cotton paper as the line flows */}
+              {isFreshInk && (
+                <motion.path
+                  d={geo.pathD}
+                  fill="none"
+                  stroke={strokeHex}
+                  strokeWidth={baseWidth + 5}
+                  strokeLinecap="round"
+                  initial={{ pathLength: 0, strokeOpacity: 0.28 }}
+                  animate={{ pathLength: 1, strokeOpacity: 0 }}
+                  transition={{
+                    pathLength: { duration: inkDuration, ease: [0.22, 0.85, 0.36, 1] },
+                    strokeOpacity: { duration: inkDuration + 0.35, ease: 'easeOut' },
+                  }}
+                />
+              )}
+
+              {/* Origin fountain-pen nib touch-down ink bloom */}
+              {isFreshInk && (
+                <motion.circle
+                  cx={geo.start.x}
+                  cy={geo.start.y}
+                  fill={strokeHex}
+                  initial={{ r: 4.5, opacity: 0.55 }}
+                  animate={{ r: 0.5, opacity: 0 }}
+                  transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                />
+              )}
+
+              {/* Primary organic ink-flowing stroke */}
               <motion.path
                 d={geo.pathD}
                 fill="none"
                 stroke={strokeHex}
-                strokeWidth={isSelected ? 2.4 : isSuggested ? 1.55 : 1.75}
                 strokeDasharray={isSuggested ? '6 5' : undefined}
                 strokeLinecap="round"
-                initial={{ pathLength: 0 }}
-                animate={{ pathLength: 1 }}
-                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                initial={{
+                  pathLength: 0,
+                  strokeWidth: isFreshInk ? baseWidth * 1.45 : baseWidth,
+                  opacity: 0.4,
+                }}
+                animate={{
+                  pathLength: 1,
+                  strokeWidth: baseWidth,
+                  opacity: 1,
+                }}
+                transition={{
+                  pathLength: { duration: inkDuration, ease: [0.22, 0.85, 0.36, 1] },
+                  strokeWidth: { duration: inkDuration + 0.2, ease: 'easeOut' },
+                  opacity: { duration: 0.22, ease: 'easeOut' },
+                }}
               />
-              <path
+
+              {/* Hand-drawn open-V arrowhead sketching in right as ink arrives */}
+              <motion.path
                 d={geo.arrowD}
                 fill="none"
                 stroke={strokeHex}
                 strokeWidth={isSelected ? 2.2 : 1.65}
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                initial={{ pathLength: 0, opacity: 0 }}
+                animate={{ pathLength: 1, opacity: 1 }}
+                transition={{
+                  delay: arrowDelay,
+                  duration: 0.24,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
               />
+
+              {/* Destination nib settle bloom when ink reaches the target thought */}
+              {isFreshInk && (
+                <motion.circle
+                  cx={geo.end.x}
+                  cy={geo.end.y}
+                  fill={strokeHex}
+                  initial={{ r: 0, opacity: 0 }}
+                  animate={{ r: [0, 4.5, 0], opacity: [0, 0.48, 0] }}
+                  transition={{
+                    delay: arrowDelay + 0.04,
+                    duration: 0.46,
+                    ease: 'easeOut',
+                  }}
+                />
+              )}
             </g>
           );
         })}
@@ -369,16 +444,24 @@ export function InkCanvasLayer({
         if (!isSearchVisible) return null;
 
         const dir = detectTextDirection(conn.label || '');
+        const isFreshInk = conn.createdAt >= sessionMountTs - 500;
 
         return (
-          <div
+          <motion.div
             key={`mid_${conn.id}`}
+            initial={isFreshInk ? { opacity: 0, scale: 0.9 } : false}
+            animate={{ opacity: isFocusRelated ? 1 : 0.14, scale: 1 }}
+            transition={{
+              delay: isFreshInk ? 0.48 : 0,
+              duration: 0.34,
+              ease: [0.22, 1, 0.36, 1],
+            }}
             style={{
               position: 'absolute',
               left: geo.midpoint.x,
               top: geo.midpoint.y,
-              transform: 'translate(-50%, -50%)',
-              opacity: isFocusRelated ? 1 : 0.14,
+              x: '-50%',
+              y: '-50%',
             }}
             onPointerDown={(e) => {
               e.stopPropagation();
@@ -431,7 +514,7 @@ export function InkCanvasLayer({
                 </span>
               )}
             </div>
-          </div>
+          </motion.div>
         );
       })}
     </>

@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   ArrowLeft,
   Clock,
   Keyboard,
+  LogIn,
+  LogOut,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -18,6 +21,7 @@ import {
   localWorkspaceRepository,
   workspaceReducer,
 } from '@/lib/workspace-store';
+import { mergeCloudAndLocalWorkspaces } from '@/lib/workspace-sync';
 import type {
   Connection,
   ExpandMode,
@@ -27,7 +31,13 @@ import type {
   ThoughtStyle,
   Workspace,
 } from '@/lib/types';
-import { EntryDesk } from './EntryDesk';
+import {
+  auth,
+  authFetch,
+  logOut,
+  signInWithGoogle,
+} from '../src/lib/firebase.ts';
+import { EntryDesk, type AccountSummary } from './EntryDesk';
 import { InfiniteCanvas } from './InfiniteCanvas';
 import { AskCanvasDrawer } from './AskCanvasDrawer';
 import { SearchMemoryModal } from './SearchMemoryModal';
@@ -88,6 +98,16 @@ export function ThoughtspaceApp() {
   const [focusThoughtId, setFocusThoughtId] = useState<string | null>(null);
   const canvasHandleRef = useRef<CanvasHandle | null>(null);
 
+  // Google account & cloud sync state
+  const [account, setAccount] = useState<AccountSummary | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudSyncedOnce, setCloudSyncedOnce] = useState(false);
+  const lastSyncedUpdatedAtRef = useRef<Record<string, number>>({});
+  const workspacesRef = useRef<Workspace[]>(workspaces);
+  const activeWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
+  const cloudHydratedUidRef = useRef<string | null>(null);
+
   // Derived workspaces list always reflects the latest edits in the open workspace
   const allWorkspaces = React.useMemo(() => {
     if (!activeWorkspaceId || historyState.present.id !== activeWorkspaceId) {
@@ -99,6 +119,15 @@ export function ThoughtspaceApp() {
       : [historyState.present, ...workspaces];
   }, [workspaces, activeWorkspaceId, historyState.present]);
 
+  // Keep latest refs accessible inside async auth callbacks without re-subscribing
+  useEffect(() => {
+    workspacesRef.current = allWorkspaces;
+  }, [allWorkspaces]);
+
+  useEffect(() => {
+    activeWorkspaceIdRef.current = activeWorkspaceId;
+  }, [activeWorkspaceId]);
+
   // Hydrate persisted workspaces from local storage & honor ?autostart=1
   useEffect(() => {
     let cancelled = false;
@@ -107,6 +136,7 @@ export function ThoughtspaceApp() {
       const seeds = createSeedWorkspaces();
       const loaded = localWorkspaceRepository.loadAll(seeds);
       setWorkspaces(loaded);
+      workspacesRef.current = loaded;
       if (loaded[0]) {
         dispatch({ type: 'LOAD_WORKSPACE', workspace: loaded[0] });
       }
@@ -132,12 +162,206 @@ export function ThoughtspaceApp() {
     };
   }, []);
 
-  // Persist active workspace changes automatically to local storage (external side effect only)
+  // Subscribe to Firebase Google Auth state & synchronize all workspaces on sign-in
+  useEffect(() => {
+    let cancelled = false;
+
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (cancelled) return;
+
+      if (!fbUser) {
+        setAccount(null);
+        setCloudSyncedOnce(false);
+        setCloudSyncing(false);
+        cloudHydratedUidRef.current = null;
+        lastSyncedUpdatedAtRef.current = {};
+        return;
+      }
+
+      const nextAccount: AccountSummary = {
+        uid: fbUser.uid,
+        displayName: fbUser.displayName,
+        email: fbUser.email,
+        photoURL: fbUser.photoURL,
+      };
+      setAccount(nextAccount);
+
+      if (cloudHydratedUidRef.current === fbUser.uid) return;
+      cloudHydratedUidRef.current = fbUser.uid;
+
+      setCloudSyncing(true);
+      void (async () => {
+        try {
+          const res = await authFetch('/api/workspaces');
+          if (!res.ok) {
+            throw new Error('Could not load saved sheets.');
+          }
+          const data = (await res.json()) as { workspaces?: Workspace[] };
+          if (cancelled) return;
+
+          const cloudList = Array.isArray(data.workspaces) ? data.workspaces : [];
+          const localList = workspacesRef.current;
+          const merged = mergeCloudAndLocalWorkspaces(cloudList, localList);
+
+          const cloudUpdatedById = new Map(
+            cloudList.map((w) => [w.id, w.updatedAt])
+          );
+          const toPush = merged.filter((ws) => {
+            const cloudTs = cloudUpdatedById.get(ws.id);
+            return cloudTs === undefined || ws.updatedAt > cloudTs;
+          });
+
+          if (toPush.length > 0) {
+            await authFetch('/api/workspaces', {
+              method: 'POST',
+              body: JSON.stringify({ workspaces: toPush }),
+            });
+          }
+
+          if (cancelled) return;
+
+          const syncedMap: Record<string, number> = {};
+          for (const ws of merged) {
+            syncedMap[ws.id] = ws.updatedAt;
+          }
+          lastSyncedUpdatedAtRef.current = syncedMap;
+
+          localWorkspaceRepository.saveAll(merged);
+          setWorkspaces(merged);
+          workspacesRef.current = merged;
+
+          const currentActiveId = activeWorkspaceIdRef.current;
+          if (currentActiveId) {
+            const updatedActive = merged.find((w) => w.id === currentActiveId);
+            if (updatedActive) {
+              dispatch({ type: 'LOAD_WORKSPACE', workspace: updatedActive });
+            }
+          }
+
+          setCloudSyncedOnce(true);
+        } catch {
+          if (!cancelled) {
+            setAiNotice({
+              tone: 'error',
+              text: 'Signed in, but could not sync sheets right now. Your work remains saved locally.',
+            });
+          }
+        } finally {
+          if (!cancelled) {
+            setCloudSyncing(false);
+          }
+        }
+      })();
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const syncWorkspaceToCloud = useCallback(async (ws: Workspace) => {
+    if (!auth.currentUser) return;
+    setCloudSyncing(true);
+    try {
+      const res = await authFetch(`/api/workspaces/${encodeURIComponent(ws.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ workspace: ws }),
+      });
+      if (res.ok) {
+        lastSyncedUpdatedAtRef.current[ws.id] = ws.updatedAt;
+        setCloudSyncedOnce(true);
+      }
+    } catch {
+      // Quietly keep local copy; next edit will retry automatically
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, []);
+
+  const deleteWorkspaceFromCloud = useCallback(async (id: string) => {
+    if (!auth.currentUser) return;
+    setCloudSyncing(true);
+    try {
+      await authFetch(`/api/workspaces/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      delete lastSyncedUpdatedAtRef.current[id];
+    } catch {
+      // Quiet fallback
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, []);
+
+  // Persist active workspace changes automatically to local storage
   useEffect(() => {
     if (!hydrated || !activeWorkspaceId) return;
     if (historyState.present.id !== activeWorkspaceId) return;
     localWorkspaceRepository.saveAll(allWorkspaces);
   }, [allWorkspaces, activeWorkspaceId, historyState.present.id, hydrated]);
+
+  // Debounced auto-save to Google account database whenever the active sheet changes
+  useEffect(() => {
+    if (!hydrated || !account || !cloudSyncedOnce || !activeWorkspaceId) return;
+    const current = historyState.present;
+    if (current.id !== activeWorkspaceId) return;
+    if (lastSyncedUpdatedAtRef.current[current.id] === current.updatedAt) return;
+
+    const timer = window.setTimeout(() => {
+      void syncWorkspaceToCloud(current);
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    hydrated,
+    account,
+    cloudSyncedOnce,
+    activeWorkspaceId,
+    historyState.present,
+    syncWorkspaceToCloud,
+  ]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setAiNotice({
+          tone: 'error',
+          text:
+            code === 'auth/popup-blocked'
+              ? 'Please allow the Google sign-in popup in your browser.'
+              : 'Could not complete Google sign-in. Please try again.',
+        });
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await logOut();
+      setAiNotice({
+        tone: 'info',
+        text: 'Signed out. Your sheets remain saved locally on this device.',
+      });
+    } catch {
+      setAiNotice({
+        tone: 'error',
+        text: 'Could not sign out right now.',
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
 
   // Global Cmd/Ctrl+K shortcut for Search & Cross-Canvas Memory
   useEffect(() => {
@@ -188,8 +412,11 @@ export function ThoughtspaceApp() {
       dispatch({ type: 'LOAD_WORKSPACE', workspace: fresh });
       setActiveWorkspaceId(fresh.id);
       setFocusThoughtId(null);
+      if (auth.currentUser) {
+        void syncWorkspaceToCloud(fresh);
+      }
     },
-    [allWorkspaces]
+    [allWorkspaces, syncWorkspaceToCloud]
   );
 
   const handleRenameWorkspaceById = useCallback(
@@ -202,8 +429,12 @@ export function ThoughtspaceApp() {
       if (activeWorkspaceId === id) {
         dispatch({ type: 'RENAME_WORKSPACE', title });
       }
+      const updated = next.find((w) => w.id === id);
+      if (updated && auth.currentUser) {
+        void syncWorkspaceToCloud(updated);
+      }
     },
-    [allWorkspaces, activeWorkspaceId]
+    [allWorkspaces, activeWorkspaceId, syncWorkspaceToCloud]
   );
 
   const handleDuplicateWorkspace = useCallback(
@@ -212,8 +443,11 @@ export function ThoughtspaceApp() {
       if (!src) return;
       const copy = duplicateWorkspace(src);
       setWorkspaces(localWorkspaceRepository.upsert(copy, allWorkspaces));
+      if (auth.currentUser) {
+        void syncWorkspaceToCloud(copy);
+      }
     },
-    [allWorkspaces]
+    [allWorkspaces, syncWorkspaceToCloud]
   );
 
   const handleDeleteWorkspace = useCallback(
@@ -222,8 +456,11 @@ export function ThoughtspaceApp() {
       if (activeWorkspaceId === id) {
         setActiveWorkspaceId(null);
       }
+      if (auth.currentUser) {
+        void deleteWorkspaceFromCloud(id);
+      }
     },
-    [allWorkspaces, activeWorkspaceId]
+    [allWorkspaces, activeWorkspaceId, deleteWorkspaceFromCloud]
   );
 
   // AI Capability A: Find Semantic Connections for a Selected Thought
@@ -530,6 +767,10 @@ export function ThoughtspaceApp() {
       <>
         <EntryDesk
           workspaces={allWorkspaces}
+          user={account}
+          authBusy={authBusy}
+          onSignIn={() => void handleGoogleSignIn()}
+          onSignOut={() => void handleGoogleSignOut()}
           onOpenWorkspace={openWorkspace}
           onCreateWorkspace={handleCreateWorkspace}
           onRenameWorkspace={handleRenameWorkspaceById}
@@ -585,7 +826,11 @@ export function ThoughtspaceApp() {
           </button>
 
           <span className="hidden md:inline pl-1 pr-2 text-[11px] text-[#868074] whitespace-nowrap">
-            · Saved locally
+            {account
+              ? cloudSyncing
+                ? '· Syncing…'
+                : '· Saved to Google'
+              : '· Saved locally'}
           </span>
         </div>
 
@@ -599,8 +844,53 @@ export function ThoughtspaceApp() {
           onJumpToFirstMatch={(tid) => canvasHandleRef.current?.jumpToThought(tid)}
         />
 
-        {/* Top-right: Quiet utility actions */}
+        {/* Top-right: Quiet utility actions + Google Account */}
         <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[#DDD5C5] bg-[#FBF9F4]/92 p-1 shadow-[0_2px_12px_rgba(31,35,43,0.05)] backdrop-blur-sm shrink-0">
+          {account ? (
+            <div className="flex items-center gap-1.5 pl-1 pr-0.5">
+              {account.photoURL ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={account.photoURL}
+                  alt={account.displayName || account.email || 'Google account'}
+                  referrerPolicy="no-referrer"
+                  className="h-6 w-6 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#274878] text-[10px] font-medium text-[#F8F5EE]">
+                  {(account.displayName || account.email || 'U').charAt(0).toUpperCase()}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignOut()}
+                disabled={authBusy}
+                aria-label="Sign out of Google account"
+                title={`Signed in as ${account.email || account.displayName || 'Google user'} · Click to sign out`}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B574F] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignIn()}
+              disabled={authBusy}
+              data-testid="google-signin-canvas"
+              aria-label="Sign in with Google to save your sheets"
+              title="Sign in with Google to save your sheets"
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-[#274878]/10 px-2.5 text-xs font-medium text-[#274878] hover:bg-[#274878]/16 transition-colors whitespace-nowrap"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">
+                {authBusy ? 'Signing in…' : 'Sign in'}
+              </span>
+            </button>
+          )}
+
+          <span className="h-4 w-px bg-[#E3DCCD]" aria-hidden="true" />
+
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}

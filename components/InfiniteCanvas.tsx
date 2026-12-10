@@ -117,6 +117,9 @@ export function InfiniteCanvas({
 
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState<ExportFormat | null>(null);
+  const [imageStudioOpen, setImageStudioOpen] = useState(false);
+  const [imageGenerating, setImageGenerating] = useState(false);
+  const [imageGenError, setImageGenError] = useState<string | null>(null);
   const [snapToast, setSnapToast] = useState<string | null>(null);
 
   const [selectedThoughtIds, setSelectedThoughtIds] = useState<string[]>([]);
@@ -375,6 +378,62 @@ export function InfiniteCanvas({
     [workspace, viewport, thoughtSizes, onExportNotice]
   );
 
+  // Generate AI reference visual via /api/ai/image and drop directly onto viewport center
+  const handleGenerateReferenceImage = useCallback(
+    async (params: {
+      prompt: string;
+      aspectRatio: '4:3' | '1:1' | '16:9';
+      palette: 'editorial' | 'sepia' | 'blueprint';
+    }) => {
+      setImageGenerating(true);
+      setImageGenError(null);
+      try {
+        const res = await fetch('/api/ai/image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        });
+        const data = (await res.json()) as {
+          imageDataUrl?: string;
+          caption?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.imageDataUrl) {
+          setImageGenError(data.error || 'Could not generate reference image right now.');
+          return;
+        }
+
+        const center = computeViewportCenterPlacement(viewport, camera);
+        const id = createId('th');
+        dispatch({
+          type: 'ADD_THOUGHT',
+          thought: {
+            id,
+            x: Math.round(center.x - 40),
+            y: Math.round(center.y - 70),
+            text: data.caption || params.prompt,
+            style: 'image',
+            inkColor,
+            rotation: Number(((Math.random() - 0.5) * 1.1).toFixed(2)),
+            imageDataUrl: data.imageDataUrl,
+          },
+        });
+        setSelectedThoughtIds([id]);
+        setSelectedConnectionId(null);
+        setImageStudioOpen(false);
+        onExportNotice?.({
+          tone: 'info',
+          text: `Placed reference visual “${data.caption || params.prompt}” on your sheet.`,
+        });
+      } catch {
+        setImageGenError('Network error while generating reference image.');
+      } finally {
+        setImageGenerating(false);
+      }
+    },
+    [viewport, camera, dispatch, inkColor, onExportNotice]
+  );
+
   // Schedule hold-to-snap recognition whenever the user pauses while drawing
   const scheduleHoldSnap = useCallback(() => {
     clearHoldTimer();
@@ -429,6 +488,7 @@ export function InfiniteCanvas({
         setConnectSourceId(null);
         setConnectPreview(null);
         setExportOpen(false);
+        setImageStudioOpen(false);
         if (focusThoughtId) onSetFocusThoughtId(null);
         return;
       }
@@ -528,6 +588,11 @@ export function InfiniteCanvas({
       } else if (lower === 'm') {
         e.preventDefault();
         voice.toggleRecording();
+      } else if (lower === 'j') {
+        e.preventDefault();
+        setExportOpen(false);
+        setImageGenError(null);
+        setImageStudioOpen((prev) => !prev);
       } else if (lower === 'n') {
         e.preventDefault();
         startQuickCapture();
@@ -536,6 +601,7 @@ export function InfiniteCanvas({
         onOpenAskPanel(selectedThoughtIds);
       } else if (lower === 'x') {
         e.preventDefault();
+        setImageStudioOpen(false);
         setExportOpen((prev) => !prev);
       } else if (lower === 'f' || (e.shiftKey && e.key === '!')) {
         e.preventDefault();
@@ -1417,10 +1483,23 @@ export function InfiniteCanvas({
         onQuickAddThought={startQuickCapture}
         onInsertImage={handleInsertImage}
         exportOpen={exportOpen}
-        onToggleExportOpen={() => setExportOpen((prev) => !prev)}
+        onToggleExportOpen={() => {
+          setImageStudioOpen(false);
+          setExportOpen((prev) => !prev);
+        }}
         onCloseExport={() => setExportOpen(false)}
         exportBusy={exportBusy}
         onExport={handleExportCanvas}
+        imageStudioOpen={imageStudioOpen}
+        onToggleImageStudio={() => {
+          setExportOpen(false);
+          setImageGenError(null);
+          setImageStudioOpen((prev) => !prev);
+        }}
+        onCloseImageStudio={() => setImageStudioOpen(false)}
+        imageGenerating={imageGenerating}
+        imageGenError={imageGenError}
+        onGenerateReferenceImage={handleGenerateReferenceImage}
         snapToast={snapToast}
         voiceStatus={voice.status}
         voiceElapsedSec={voice.elapsedSec}

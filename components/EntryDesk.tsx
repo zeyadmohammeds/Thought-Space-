@@ -5,6 +5,8 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  LogIn,
+  LogOut,
   Pencil,
   Plus,
   Trash2,
@@ -12,8 +14,19 @@ import {
 } from 'lucide-react';
 import type { Workspace } from '@/lib/types';
 
+export interface AccountSummary {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+}
+
 interface EntryDeskProps {
   workspaces: Workspace[];
+  user?: AccountSummary | null;
+  authBusy?: boolean;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
   onOpenWorkspace: (id: string) => void;
   onCreateWorkspace: (title?: string) => void;
   onRenameWorkspace: (id: string, title: string) => void;
@@ -39,6 +52,10 @@ function formatRelativeDate(ts: number): string {
 
 export function EntryDesk({
   workspaces,
+  user = null,
+  authBusy = false,
+  onSignIn,
+  onSignOut,
   onOpenWorkspace,
   onCreateWorkspace,
   onRenameWorkspace,
@@ -89,7 +106,53 @@ export function EntryDesk({
           </button>
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {user ? (
+            <div className="flex items-center gap-2 rounded-lg border border-[#DDD5C5] bg-[#FBF9F4] pl-2 pr-1.5 py-1">
+              {user.photoURL ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || user.email || 'Google account'}
+                  referrerPolicy="no-referrer"
+                  className="h-6 w-6 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#274878] text-[11px] font-medium text-[#F8F5EE]">
+                  {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                </span>
+              )}
+              <span className="hidden md:inline max-w-[140px] truncate text-xs font-medium text-[#1F232B]">
+                {user.displayName || user.email}
+              </span>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  disabled={authBusy}
+                  aria-label="Sign out of Google account"
+                  title="Sign out"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#68635A] hover:bg-[#EFEAE0] hover:text-[#1F232B] transition-colors"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          ) : (
+            onSignIn && (
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={authBusy}
+                data-testid="google-signin-desk"
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#D8D0C0] bg-[#FBF9F4] px-3.5 text-sm font-medium text-[#1F232B] hover:border-[#274878] hover:text-[#274878] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <LogIn className="h-4 w-4" />
+                <span>{authBusy ? 'Signing in…' : 'Sign in with Google'}</span>
+              </button>
+            )
+          )}
+
           {latest ? (
             <button
               type="button"
@@ -176,7 +239,9 @@ export function EntryDesk({
                 Recent Thinking Spaces
               </h2>
               <p className="mt-1 text-sm text-[#68635A]">
-                Saved locally on this device · Ready for future cloud synchronization
+                {user
+                  ? `Automatically saved to your Google account (${user.email || user.displayName || 'signed in'})`
+                  : 'Saved locally on this device · Sign in with Google to save and sync everywhere'}
               </p>
             </div>
             <button
